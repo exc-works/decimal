@@ -2,11 +2,22 @@ package decimal
 
 import (
 	"errors"
+	"math"
 	"math/big"
 	"math/rand/v2"
 	"strings"
 	"testing"
 )
+
+func TestSignificantFiguresMaxFigures(t *testing.T) {
+	for _, text := range []string{"0.0012300", "-0.0012300"} {
+		d := MustFromString(text)
+		got := d.SignificantFigures(math.MaxInt, RoundUnnecessary)
+		if got.Precision() != d.Precision() || !got.Equal(d) {
+			t.Fatalf("SignificantFigures changed %s to %s", text, got.StringWithTrailingZeros())
+		}
+	}
+}
 
 func TestRescaleIndependentRounding(t *testing.T) {
 	rng := rand.New(rand.NewPCG(998, 2026))

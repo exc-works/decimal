@@ -7,6 +7,11 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed a panic in `SignificantFigures` when a fraction with leading zeros
+  after the decimal point was given a figure count near `math.MaxInt`.
+
 ## [0.8.0] - 2026-11-02
 
 This release changes observable numerical and encoding behavior. Review the
