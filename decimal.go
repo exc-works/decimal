@@ -5,6 +5,7 @@ import (
 	"fmt"
 	stdmath "math"
 	"math/big"
+	"math/bits"
 	"strconv"
 	"strings"
 )
@@ -891,9 +892,20 @@ func (d Decimal) SignificantFigures(figures int, roundingMode RoundingMode) Deci
 		return d
 	}
 
-	// Each discarded coefficient digit lowers the target scale by one.
-	digits := len(strings.TrimPrefix(d.i.String(), "-"))
-	if figures >= digits {
+	// For a nonzero coefficient with bit length b+1, log10(|i|) lies
+	// between b*log10(2) and (b+1)*log10(2). Use the high word of the
+	// product to get a lower estimate. The fixed-point error is at most
+	// b/2^64 < 0.5, so the total uncertainty is < 1 digit.
+	const log10TwoFixed = 0x4d104d427de7fbcc // floor(log10(2) * 2^64)
+	lower, _ := bits.Mul64(uint64(d.i.BitLen()-1), log10TwoFixed)
+	digits := int(lower) + 1
+	if figures > digits {
+		return d
+	}
+	if d.i.CmpAbs(safeGetPrecisionMultiplier(digits)) >= 0 {
+		digits++
+	}
+	if figures == digits {
 		return d
 	}
 	discard := digits - figures
