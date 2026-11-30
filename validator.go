@@ -143,7 +143,7 @@ func RegisterGoPlaygroundValidatorTranslationsWithMessages(v *validator.Validate
 				return ut.Add(currentTag, currentMessage, true)
 			},
 			func(ut ut.Translator, fe validator.FieldError) string {
-				translated, err := ut.T(fe.Tag(), fe.Field(), fe.Param())
+				translated, err := ut.T(currentTag, fe.Field(), fe.Param())
 				if err != nil {
 					return fe.Error()
 				}

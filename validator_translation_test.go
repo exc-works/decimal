@@ -317,10 +317,12 @@ func TestRegisterGoPlaygroundValidatorTranslationsWithMessages(t *testing.T) {
 	if err := RegisterGoPlaygroundValidator(v); err != nil {
 		t.Fatalf("RegisterGoPlaygroundValidator() returned error: %v", err)
 	}
+	v.RegisterAlias("price", "decimal_required,decimal_gt=0")
 
 	trans := mustGetENTranslator(t)
 	custom := map[string]string{
 		"decimal_required": "{0} cannot be empty",
+		"decimal_gt":       "{0} must exceed {1}",
 	}
 	if err := RegisterGoPlaygroundValidatorTranslationsWithMessages(v, trans, custom); err != nil {
 		t.Fatalf("RegisterGoPlaygroundValidatorTranslationsWithMessages() returned error: %v", err)
@@ -328,12 +330,14 @@ func TestRegisterGoPlaygroundValidatorTranslationsWithMessages(t *testing.T) {
 
 	type req struct {
 		Amount Decimal `validate:"decimal_required"`
+		Price  Decimal `validate:"price"`
 	}
 
-	err := v.Struct(req{})
+	err := v.Struct(req{Price: New(-1)})
 	messages := TranslateGoPlaygroundValidationErrors(err, trans)
-	if !reflect.DeepEqual(messages, []string{"Amount cannot be empty"}) {
-		t.Fatalf("messages = %v, want [Amount cannot be empty]", messages)
+	want := []string{"Amount cannot be empty", "Price must exceed 0"}
+	if !reflect.DeepEqual(messages, want) {
+		t.Fatalf("messages = %v, want %v", messages, want)
 	}
 }
 

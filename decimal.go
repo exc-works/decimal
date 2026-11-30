@@ -548,13 +548,7 @@ func (d Decimal) Ceil() Decimal {
 // CeilWithPrec returns d rounded toward positive infinity at the given precision.
 // It panics if prec is negative.
 func (d Decimal) CeilWithPrec(prec int) Decimal {
-	requireNonNegativePrecision(prec)
-	d = initializeIfNeeded(d)
-	truncated := d.Rescale(prec, RoundDown)
-	if d.IsPositive() && d.Cmp(truncated) > 0 {
-		return truncated.AddRaw(1)
-	}
-	return truncated
+	return d.Rescale(prec, RoundCeiling)
 }
 
 // Truncate returns d rounded toward zero to an integer value.
@@ -1600,8 +1594,7 @@ func formatG(d Decimal, prec int, eVerb rune, hashFlag bool) string {
 	if prec < 0 && !hashFlag {
 		const defaultEprec = 6
 		if exp < -4 || exp >= defaultEprec {
-			minSig := minimalSignificantDigits(d)
-			return stripGScientific(formatScientific(d, minSig-1, upper))
+			return scientificDigits(digits, exp, len(digits)-1, upper, d.IsNegative())
 		}
 		return d.String()
 	}
@@ -1655,22 +1648,6 @@ func formatG(d Decimal, prec int, eVerb rune, hashFlag bool) string {
 		core = "-" + core
 	}
 	return core
-}
-
-// minimalSignificantDigits returns the number of leading digits in |d|
-// required to uniquely represent its value (trailing zeros in both the
-// integer and fractional parts are removed). For 1000000 the result is 1;
-// for 12345 it is 5; for 1.50 it is 2.
-func minimalSignificantDigits(d Decimal) int {
-	if d.IsZero() {
-		return 1
-	}
-	s := new(big.Int).Abs(d.i).Text(10)
-	s = strings.TrimRight(s, "0")
-	if s == "" {
-		return 1
-	}
-	return len(s)
 }
 
 // stripGScientific removes trailing zeros from the mantissa of a scientific

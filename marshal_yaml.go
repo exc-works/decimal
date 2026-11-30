@@ -72,6 +72,10 @@ func (s *yamlDecimalScalar) UnmarshalText(text []byte) error {
 			return fmt.Errorf("invalid YAML integer %q: %w", literal, ErrInvalidFormat)
 		}
 	}
+	return s.parseDecimal(literal)
+}
+
+func (s *yamlDecimalScalar) parseDecimal(literal string) error {
 	if s.kind == yamlFloatScalar {
 		literal = normalizeYAMLFloat(literal)
 	}
@@ -120,21 +124,21 @@ func (s *yamlDecimalScalar) UnmarshalYAML(data []byte) error {
 			node = n.Value
 		case *ast.AnchorNode:
 			node = n.Value
+		case *ast.LiteralNode:
+			node = n.Value
+		case *ast.StringNode:
+			if s.kind == yamlFloatScalar {
+				// goccy parses !!float '012' from string digits (12), while
+				// !!float 012 casts an already resolved octal integer (10).
+				return s.parseDecimal(n.Value)
+			}
+			return s.UnmarshalText([]byte(n.Value))
+		case *ast.IntegerNode, *ast.FloatNode:
+			return s.UnmarshalText([]byte(n.GetToken().Value))
 		default:
-			goto scalar
+			// Kind resolution already handled null values. A null token
+			// reached here under !!str is an invalid numeric string.
+			return fmt.Errorf("expected a finite numeric YAML scalar: %w", ErrInvalidFormat)
 		}
-	}
-scalar:
-	switch n := node.(type) {
-	case nil, *ast.NullNode:
-		return nil
-	case *ast.StringNode:
-		return s.UnmarshalText([]byte(n.Value))
-	case *ast.IntegerNode:
-		return s.UnmarshalText([]byte(n.Token.Value))
-	case *ast.FloatNode:
-		return s.UnmarshalText([]byte(n.Token.Value))
-	default:
-		return fmt.Errorf("expected a finite numeric YAML scalar: %w", ErrInvalidFormat)
 	}
 }

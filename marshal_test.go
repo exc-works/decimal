@@ -12,10 +12,8 @@ type marshalTest struct {
 	Value Decimal
 }
 
-// TestDecimalAppendText exercises the new AppendText /
-// AppendTextWithTrailingZeros API across the same shape coverage as
-// TestStringFormatting, plus prefix preservation, cap-reuse zero-alloc
-// behavior, and encoding.TextAppender interface satisfaction.
+// TestDecimalAppendText covers formatting, prefix preservation, buffer reuse,
+// and compatibility with encoding.TextAppender.
 func TestDecimalAppendText(t *testing.T) {
 	cases := []struct {
 		name             string
@@ -84,15 +82,8 @@ func TestDecimalAppendText(t *testing.T) {
 		}
 	})
 
-	// Cap-reuse: pre-sized b must NOT trigger any extra allocation versus
-	// nil b — the only allocations we should see come from inside the
-	// stdlib path (e.g. big.nat.itoa's internal output buffer when
-	// converting the mantissa to base-10), not from b slice growth.
-	//
-	// We verify this by comparing AllocsPerRun with cap=0 (forces growth)
-	// vs cap=64 (zero growth). The delta must be 0; both numbers themselves
-	// can be > 0 because of stdlib internals — that's outside the new API's
-	// remit.
+	// Both loops reuse the destination between calls. AllocsPerRun warms up
+	// the initially nil buffer before measurement.
 	t.Run("cap-reuse-no-extra-alloc", func(t *testing.T) {
 		d := MustFromString("12345.6789")
 		bufNil := []byte(nil)

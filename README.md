@@ -283,10 +283,16 @@ Numeric scalars retain the decoder's YAML numeric interpretation, including
 octal (`012` is `10`), hexadecimal/binary prefixes, underscores, `.5`, and
 `1.`. Quoted or `!!str` scalars retain `NewFromString` semantics: `"012"` is
 decimal `12`, while `"0x10"` and `"1_000"` are invalid decimal strings.
+An explicit string such as `!!str null` produces a parse error. Literal and
+folded block strings can hold decimal text. With goccy/go-yaml, `!!float '012'`
+decodes to twelve and `!!float 012` decodes to ten.
 
 ### Text
 
 - `MarshalText()`
+- `AppendText(b)` appends compact decimal text. Providing enough capacity in
+  `b` avoids output slice growth. Coefficient formatting and trailing-zero
+  removal may still allocate.
 - `UnmarshalText()`
 - `UnmarshalParam(string)` (for gin `BindUnmarshaler`)
 
@@ -325,6 +331,8 @@ if err := c.ShouldBindQuery(&req); err != nil {
   `RegisterGoPlaygroundValidatorTranslations`,
   `RegisterGoPlaygroundValidatorTranslationsWithMessages`,
   and `TranslateGoPlaygroundValidationErrors`
+- A validator alias can use the registered translation for the underlying
+  decimal rule that failed.
 - Built-in translation locales (13): `en`, `zh`, `zh_Hant`, `ja`, `ko`, `fr`, `es`,
   `de`, `pt`, `pt_BR`, `ru`, `ar`, `hi`
 - Register once before any validation; calling `RegisterGoPlaygroundValidator`
