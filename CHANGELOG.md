@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-11-30
+
 ### Fixed
 
 - Fixed a panic in `SignificantFigures` when a fraction with leading zeros
@@ -328,7 +330,8 @@ The [release notes](docs/releases/v0.8.0.md#languages) cover all 12 guide langua
 - JSON/YAML/Text/Binary/SQL serialization support.
 - Extensive unit tests, examples, and benchmarks.
 
-[Unreleased]: https://github.com/exc-works/decimal/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/exc-works/decimal/compare/v0.8.1...HEAD
+[0.8.1]: https://github.com/exc-works/decimal/releases/tag/v0.8.1
 [0.8.0]: https://github.com/exc-works/decimal/releases/tag/v0.8.0
 [0.7.0]: https://github.com/exc-works/decimal/releases/tag/v0.7.0
 [0.6.0]: https://github.com/exc-works/decimal/releases/tag/v0.6.0
