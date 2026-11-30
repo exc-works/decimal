@@ -11,6 +11,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 - Fixed a panic in `SignificantFigures` when a fraction with leading zeros
   after the decimal point was given a figure count near `math.MaxInt`.
+- Fixed goccy/go-yaml decoding of explicitly tagged strings and floats and
+  of literal and folded blocks containing decimal text.
+- Fixed translations for decimal validation rules used through validator aliases.
+- Corrected the allocation documentation for `AppendText`.
+
+### Changed
+
+- Reused coefficient digits for default scientific `%g` and `%G` formatting
+  and simplified `CeilWithPrec` to perform a single rescaling operation.
 
 ## [0.8.0] - 2026-11-02
 
@@ -146,9 +155,7 @@ The [release notes](docs/releases/v0.8.0.md#languages) cover all 12 guide langua
   canonical decimal text to `b` without an intermediate `string` allocation.
   Intended for hot paths that build their own byte buffer (proto wire field
   setters, custom JSON, log builders). Returned error is always nil.
-  - `AppendText` satisfies the Go 1.24 `encoding.TextAppender` interface, so
-    `Decimal` is automatically picked up by stdlib appending marshalers
-    (`encoding/json`, `encoding/xml`, etc.) for the zero-alloc path.
+  - `AppendText` satisfies the Go 1.24 `encoding.TextAppender` interface.
 
 ### Changed
 - `MarshalJSON` rewritten to append `"…"` directly via the new internal

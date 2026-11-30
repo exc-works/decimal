@@ -47,6 +47,39 @@ func TestYAMLScalarSyntax(t *testing.T) {
 	}
 }
 
+func TestGoccyYAMLTaggedStrings(t *testing.T) {
+	previous := MustFromString("9.00")
+	for _, tc := range []struct{ input, want string }{
+		{"!!str null", ""},
+		{"!!str ~", ""},
+		{"!!float '012'", "12"},
+		{"!!float \"-012\"", "-12"},
+		{"!!float 012", "10"},
+		{"!!float '9007199254740993.00'", "9007199254740993.00"},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			d := previous
+			n := NewNullDecimal(previous)
+			decimalErr := yaml.Unmarshal([]byte(tc.input), &d)
+			nullErr := yaml.Unmarshal([]byte(tc.input), &n)
+			want := tc.want
+			if want == "" {
+				for _, err := range []error{decimalErr, nullErr} {
+					if !errors.Is(err, ErrUnmarshal) || !errors.Is(err, ErrInvalidFormat) {
+						t.Fatalf("got %v, want ErrUnmarshal and ErrInvalidFormat", err)
+					}
+				}
+				want = previous.StringWithTrailingZeros()
+			} else if decimalErr != nil || nullErr != nil {
+				t.Fatalf("Decimal error %v, NullDecimal error %v", decimalErr, nullErr)
+			}
+			if d.StringWithTrailingZeros() != want || !n.Valid || n.Decimal.StringWithTrailingZeros() != want {
+				t.Fatalf("got Decimal %s, NullDecimal %s (valid=%t), want %s", d, n, n.Valid, want)
+			}
+		})
+	}
+}
+
 func TestPowerNegativeWithoutIntermediateRounding(t *testing.T) {
 	for _, tc := range []struct {
 		input, want string

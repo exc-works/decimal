@@ -35,9 +35,6 @@ const (
 
 // StringWithTrailingZeros returns the string with trailing zeros in the decimal representation.
 func (d Decimal) StringWithTrailingZeros() string {
-	// Stack-allocated 48-byte scratch covers typical financial decimals
-	// without an intermediate heap slice grow,leaving only the final
-	// string conversion as the unavoidable allocation.
 	var buf [48]byte
 	return string(d.appendString(buf[:0], false))
 }
@@ -48,18 +45,10 @@ func (d Decimal) String() string {
 	return string(d.appendString(buf[:0], true))
 }
 
-// AppendText appends the canonical decimal text (with trailing zeros
-// stripped) to b and returns the extended slice. Zero-allocation when b
-// has enough capacity, making this the preferred form for hot paths that
-// build their own byte buffer (proto wire field setters, custom JSON, log
-// builders, etc.).
-//
-// AppendText satisfies the encoding.TextAppender interface added in Go 1.24
-// (`AppendText(b []byte) ([]byte, error)`). Formatting a Decimal is total —
-// the returned error is always nil — but the signature is preserved for
-// interface compatibility, so callers using the standard library's appending
-// marshalers (e.g. encoding/json, encoding/xml) get the zero-alloc path
-// automatically.
+// AppendText implements encoding.TextAppender. It appends the canonical
+// decimal text to b, strips fractional trailing zeros, and always returns
+// a nil error. Sufficient capacity in b avoids growing the output slice.
+// Formatting the coefficient and removing trailing zeros may still allocate.
 //
 // For "preserve trailing zeros" semantics use AppendTextWithTrailingZeros.
 func (d Decimal) AppendText(b []byte) ([]byte, error) {
@@ -72,17 +61,7 @@ func (d Decimal) AppendTextWithTrailingZeros(b []byte) ([]byte, error) {
 	return d.appendString(b, false), nil
 }
 
-// appendString is the workhorse used by String, StringWithTrailingZeros, Append
-// and MarshalJSON. It avoids the prior intermediate `bzStr := make(...) →
-// string(bzStr)` round-trip and the explicit `new(big.Int).Neg` for negatives.
-//
-// Allocation profile (typical financial values fitting in ~47 digits):
-//   - dst with enough capacity: 0 allocs in zero / prec==0 paths
-//   - prec > 0 path: 0 alloc into sufficiently sized dst, plus 1 unavoidable
-//     alloc when stripTrailingZeros triggers StripTrailingZeros (creates a
-//     new big.Int internally)
-//   - very large mantissa (> intBuf cap): 1 extra alloc from big.Int.Append's
-//     own backing growth
+// appendString writes the sign, integer digits and any fractional digits to dst.
 func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
 	d = initializeIfNeeded(d)
 
@@ -105,19 +84,7 @@ func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
 		return d.i.Append(dst, 10)
 	}
 
-	// Build the magnitude into a stack scratch buffer to avoid the
-	// new(big.Int).Neg + intermediate string allocations the prior code
-	// needed for negatives.
-	//
-	// 48 bytes is a fast-path threshold, not a hard cap: Decimal accepts
-	// any precision up to maxParsedPrecision (1<<17), and the underlying
-	// big.Int can hold mantissas of arbitrary length. When the result
-	// of big.Int.Append doesn't fit, big.Int.Append itself allocates a
-	// fresh heap-backed slice and returns that — correctness is unchanged,
-	// only the zero-extra-alloc fast path is forfeited. 48 bytes covers
-	// the entire space of canonical financial values (< 47 digits + sign)
-	// without forcing the array to escape — verified via
-	// `go build -gcflags=-m=2`: "marshal.go:.. append does not escape".
+	// Format the signed coefficient once. Wide values can outgrow the scratch slice.
 	var intBuf [48]byte
 	intStr := d.i.Append(intBuf[:0], 10)
 	isNeg := false
@@ -150,10 +117,6 @@ func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
 
 // MarshalJSON implements json.Marshaler.
 // It encodes a decimal as a JSON string and encodes an uninitialized value as null.
-//
-// Implementation appends "..." directly via appendString instead of going
-// through String() + json.Marshal(string), collapsing 4-6 allocs (typical)
-// to 1.
 func (d Decimal) MarshalJSON() ([]byte, error) {
 	if d.i == nil {
 		return []byte(`null`), nil
