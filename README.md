@@ -198,7 +198,9 @@ methods return `ErrNoConvergence`. `Log2` panics with that error; use
 - `FloorWithPrec(prec)` / `CeilWithPrec(prec)`
 - `Truncate()` / `Round()` / `Floor()` / `Ceil()`
 - `StripTrailingZeros()`
-- `SignificantFigures(figures, decimal.RoundingMode)`
+- `SignificantFigures(figures, decimal.RoundingMode)` preserves the value and
+  its scale when the requested count covers all coefficient digits, including
+  trailing zeros.
 
 ### Comparison
 

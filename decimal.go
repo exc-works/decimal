@@ -5,6 +5,7 @@ import (
 	"fmt"
 	stdmath "math"
 	"math/big"
+	"math/bits"
 	"strconv"
 	"strings"
 )
@@ -891,39 +892,32 @@ func (d Decimal) SignificantFigures(figures int, roundingMode RoundingMode) Deci
 		return d
 	}
 
-	absD := d.Abs()
-	str := absD.String()
-	intPart, fracPart, _ := strings.Cut(str, ".")
-
-	targetPrec := 0
-	if intPart != "0" {
-		targetPrec = figures - len(intPart)
-	} else {
-		firstNonZero := -1
-		for i := 0; i < len(fracPart); i++ {
-			if fracPart[i] != '0' {
-				firstNonZero = i
-				break
-			}
-		}
-		if firstNonZero == -1 {
-			return d
-		}
-		targetPrec = firstNonZero + figures
-	}
-
-	if targetPrec >= d.prec {
+	// For a nonzero coefficient with bit length b+1, log10(|i|) lies
+	// between b*log10(2) and (b+1)*log10(2). Use the high word of the
+	// product to get a lower estimate. The fixed-point error is at most
+	// b/2^64 < 0.5, so the total uncertainty is < 1 digit.
+	const log10TwoFixed = 0x4d104d427de7fbcc // floor(log10(2) * 2^64)
+	lower, _ := bits.Mul64(uint64(d.i.BitLen()-1), log10TwoFixed)
+	digits := int(lower) + 1
+	if figures > digits {
 		return d
 	}
+	if d.i.CmpAbs(safeGetPrecisionMultiplier(digits)) >= 0 {
+		digits++
+	}
+	if figures == digits {
+		return d
+	}
+	discard := digits - figures
+	targetPrec := d.prec - discard
 	if targetPrec >= 0 {
 		return d.Rescale(targetPrec, roundingMode)
 	}
 
 	// Round to tens/hundreds/etc. when significant figures fall within the integer part.
-	roundShift := d.prec - targetPrec
 	rounded := Decimal{
 		i:    d.i,
-		prec: roundShift,
+		prec: discard,
 	}.round(roundingMode)
 	return Decimal{
 		i:    rounded.i.Mul(rounded.i, safeGetPrecisionMultiplier(-targetPrec)),

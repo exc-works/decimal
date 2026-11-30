@@ -1,6 +1,9 @@
 package decimal
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func BenchmarkRescaleRounding(b *testing.B) {
 	inputs := []struct {
@@ -27,14 +30,23 @@ func BenchmarkRescaleRounding(b *testing.B) {
 }
 
 func BenchmarkSignificantFiguresRounding(b *testing.B) {
+	half := strings.Repeat("1234567890", 100)
+	wide := MustFromString(half + "." + half)
 	for _, input := range []struct {
-		name  string
-		value Decimal
-	}{{"positive", MustFromString("123456.7")}, {"negative", MustFromString("-123456.7")}} {
+		name    string
+		value   Decimal
+		figures int
+	}{
+		{"positive", MustFromString("123456.7"), 3},
+		{"negative", MustFromString("-123456.7"), 3},
+		{"keep-scale", MustFromString("-0.0012300"), 5},
+		{"2000-digits-round", wide, 1000},
+		{"2000-digits-keep", wide, 2000},
+	} {
 		b.Run(input.name, func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
-				benchDecimalResult = input.value.SignificantFigures(3, RoundHalfEven)
+				benchDecimalResult = input.value.SignificantFigures(input.figures, RoundHalfEven)
 			}
 		})
 	}

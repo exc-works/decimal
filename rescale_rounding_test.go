@@ -2,11 +2,46 @@ package decimal
 
 import (
 	"errors"
+	"math"
 	"math/big"
 	"math/rand/v2"
 	"strings"
 	"testing"
 )
+
+func TestSignificantFiguresMaxFigures(t *testing.T) {
+	for _, text := range []string{"0.0012300", "-0.0012300"} {
+		d := MustFromString(text)
+		got := d.SignificantFigures(math.MaxInt, RoundUnnecessary)
+		if got.Precision() != d.Precision() || !got.Equal(d) {
+			t.Fatalf("SignificantFigures changed %s to %s", text, got.StringWithTrailingZeros())
+		}
+	}
+}
+
+func TestSignificantFiguresAtPowersOfTen(t *testing.T) {
+	for _, n := range []int{1, 19, 128, 129, 2000} {
+		power := new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
+		for _, delta := range []int64{-1, 0, 1} {
+			for _, sign := range []int64{1, -1} {
+				coeff := new(big.Int).Add(power, big.NewInt(delta))
+				coeff.Mul(coeff, big.NewInt(sign))
+				d := NewFromBigIntWithPrec(coeff, n+1)
+				// 10^n-1 fits in n digits. At and above 10^n, discard one.
+				wantScale := n + 1
+				want := new(big.Int).Set(coeff)
+				if delta >= 0 {
+					wantScale--
+					want.Quo(want, big.NewInt(10))
+				}
+				got := d.SignificantFigures(n, RoundDown)
+				if got.Precision() != wantScale || got.BigInt().Cmp(want) != 0 {
+					t.Fatalf("wrong rounding for sign=%d, exponent=%d, delta=%d", sign, n, delta)
+				}
+			}
+		}
+	}
+}
 
 func TestRescaleIndependentRounding(t *testing.T) {
 	rng := rand.New(rand.NewPCG(998, 2026))
