@@ -23,7 +23,7 @@ func checkRationalRounding(t *testing.T, exact *big.Rat, prec int, mode Rounding
 		}
 		return
 	}
-	if failure != nil || got.i == nil || got.prec != prec || got.i.Cmp(want) != 0 {
+	if failure != nil || got.IsNil() || got.Precision() != prec || got.BigInt().Cmp(want) != 0 {
 		t.Fatalf("wrong rounding at scale %d in mode %d (panic=%v)", prec, mode, failure)
 	}
 }

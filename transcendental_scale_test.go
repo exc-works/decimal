@@ -57,7 +57,7 @@ func TestLogarithmsNearOne(t *testing.T) {
 		for _, input := range []Decimal{One.Add(step), One.Sub(step)} {
 			for _, call := range []func(int) (Decimal, error){input.LnWithPrec, input.Log2WithPrec, input.Log10WithPrec} {
 				got, err := call(prec)
-				if err != nil || !got.IsZero() || got.prec != prec {
+				if err != nil || !got.IsZero() || got.Precision() != prec {
 					t.Fatalf("near-one logarithm at precision %d: %s %v", prec, got, err)
 				}
 			}
@@ -177,7 +177,7 @@ func TestNegativeExponentialCertifiedZero(t *testing.T) {
 		prec int
 	}{{-300000, 100000}, {-327683, 131072}, {-5, 1}, {-3, 0}} {
 		got, err := New(tc.x).ExpWithPrec(tc.prec)
-		if err != nil || !got.IsZero() || got.prec != tc.prec {
+		if err != nil || !got.IsZero() || got.Precision() != tc.prec {
 			t.Fatalf("Exp(%d), scale %d: %s %v", tc.x, tc.prec, got, err)
 		}
 	}

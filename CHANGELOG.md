@@ -7,6 +7,35 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Implemented Small Value Optimization (SVO) for `Decimal` using a 32-byte
+  immutable layout with an inline unsigned 128-bit coefficient (up to ~3.4e38,
+  38 decimal digits) and transparent fallback to `*big.Int` beyond 128 bits,
+  with automatic normalization back to inline representation whenever results
+  fit within 128 bits.
+- Added zero-allocation stack fast paths (128-bit and intermediate 256-bit
+  arithmetic via `math/bits` and precomputed powers of 10) for core
+  constructors (`New`, `NewFromInt`, `NewFromInt64`, `NewFromUint64`,
+  `NewWithPrec`, `NewWithAppendPrec`, `NewFromUintWithAppendPrec`,
+  `NewFromString`), comparisons and predicates (`Cmp`, `Equal`, `GT`, `GTE`,
+  `LT`, `LTE`, `Sign`, `IsZero`, `IsInteger`, `Int64`, `Uint64`, `Abs`, `Neg`,
+  `Min`, `Max`, `Clone`), arithmetic and rounding (`Add`, `Sub`, `SafeAdd`,
+  `SafeSub`, `AddRaw`, `SubRaw`, `MulExact`, `Mul`, `MulDown`, `MulWithPrec`,
+  `QuoWithPrec`, `Quo`, `QuoDown`, `QuoRem`, `Mod`, `Rescale`, `RescaleDown`,
+  `RoundWithPrec`, `FloorWithPrec`, `CeilWithPrec`, `TruncateWithPrec`,
+  `Shift`, `StripTrailingZeros`, `SignificantFigures`), and text/binary codecs
+  (`AppendText`, `AppendTextWithTrailingZeros`, `String`,
+  `StringWithTrailingZeros`, `MarshalJSON`, `MarshalBinary`, `UnmarshalBinary`),
+  preserving 100% API, precision, rounding, and byte-level encoding compatibility.
+
+### Added
+
+- Added reference-oracle equivalence tests, 64-bit/128-bit boundary matrices,
+  zero-allocation assertions, fuzz targets (`FuzzU128AndU256Ops`,
+  `FuzzSVOArithmeticEquivalence`, `FuzzSVOStringAndBinaryEquivalence`), and
+  hot-path benchmarks including a perpetual margin calculation expression.
+
 ## [0.8.1] - 2026-11-30
 
 ### Fixed

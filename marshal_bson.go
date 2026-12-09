@@ -13,7 +13,7 @@ import (
 // It encodes the decimal as a BSON string using its canonical string form.
 // An uninitialized Decimal is encoded as BSON null.
 func (d Decimal) MarshalBSONValue() (byte, []byte, error) {
-	if d.i == nil {
+	if d.IsNil() {
 		return byte(bson.TypeNull), nil, nil
 	}
 	t, data, err := bson.MarshalValue(d.String())

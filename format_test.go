@@ -205,16 +205,24 @@ func TestClone(t *testing.T) {
 		t.Errorf("original changed after raw mutation: %q", d.String())
 	}
 
-	// Confirm internal big.Int pointers differ, i.e. clone is independent.
-	if d.i == clone.i {
-		t.Errorf("Clone returned shared big.Int pointer")
+	// Inline values are value types (big == nil) so clone is inherently independent.
+	if d.big != nil || clone.big != nil {
+		t.Errorf("expected inline representation for 1234.56")
+	}
+
+	// Also verify big-fallback (>128-bit) clone has an independent big.Int pointer.
+	bigRaw, _ := new(big.Int).SetString("123456789012345678901234567890123456789012", 10)
+	bigD := NewFromBigIntWithPrec(bigRaw, 2)
+	bigClone := bigD.Clone()
+	if bigD.big == nil || bigClone.big == nil || bigD.big == bigClone.big {
+		t.Errorf("Clone returned shared big.Int pointer for >128-bit value")
 	}
 }
 
 func TestCloneNilReceiver(t *testing.T) {
 	var d Decimal
 	clone := d.Clone()
-	if clone.i != nil {
+	if !clone.IsNil() {
 		t.Errorf("expected nil clone for nil receiver, got %+v", clone)
 	}
 }
@@ -226,8 +234,13 @@ func TestNewFromDecimalRoundTrip(t *testing.T) {
 	if !copyDec.Equal(original) {
 		t.Errorf("copy not equal to original: %q vs %q", copyDec.String(), original.String())
 	}
-	if copyDec.i == original.i {
-		t.Errorf("NewFromDecimal should return independent big.Int")
+	if copyDec.big != nil || original.big != nil {
+		t.Errorf("expected inline representation for 3.14159")
+	}
+	bigOrig := MustFromString("1234567890123456789012345678901234567890.14159")
+	bigCopy := NewFromDecimal(bigOrig)
+	if !bigCopy.Equal(bigOrig) || bigCopy.big == nil || bigCopy.big == bigOrig.big {
+		t.Errorf("NewFromDecimal should return independent big.Int for >128-bit value")
 	}
 }
 

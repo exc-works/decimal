@@ -10,12 +10,13 @@ import (
 // compares its exact half-unit boundary to the original input. No rounded
 // Newton approximation participates in the rounding decision.
 func roundedIntegerRoot(d Decimal, root int64, prec int) (Decimal, error) {
+	dPrec := d.Precision()
 	// Bound exact intermediate scales and powers before allocating them.
-	if d.prec > maxParsedPrecision || root > maxParsedPrecision || prec > maxParsedPrecision || root > int64(maxParsedPrecision)/int64(max(1, prec)) {
+	if dPrec > maxParsedPrecision || root > maxParsedPrecision || prec > maxParsedPrecision || root > int64(maxParsedPrecision)/int64(max(1, prec)) {
 		return Decimal{}, fmt.Errorf("root calculation exceeds precision budget: %w", ErrNoConvergence)
 	}
-	shift := int(root)*prec - d.prec
-	num, den := new(big.Int).Set(d.i), big.NewInt(1)
+	shift := int(root)*prec - dPrec
+	num, den := d.toBigInt(), big.NewInt(1)
 	if shift >= 0 {
 		num.Mul(num, safeGetPrecisionMultiplier(shift))
 	} else {
@@ -33,7 +34,7 @@ func roundedIntegerRoot(d Decimal, root int64, prec int) (Decimal, error) {
 	if cmp > 0 || (cmp == 0 && floor.Bit(0) != 0) {
 		floor.Add(floor, oneInt)
 	}
-	return Decimal{i: floor, prec: prec}, nil
+	return makeFromOwnedBigInt(floor, prec), nil
 }
 
 // integerRoot returns floor(x^(1/n)). Newton iterates descend from an exact

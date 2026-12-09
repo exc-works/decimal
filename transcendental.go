@@ -64,7 +64,7 @@ func certifyDecimal(prec, extraDigits int, enclose func(*big.Int, int) (fixedInt
 		}
 		// Stages 2 and 3: accept a unique decimal rounding, or refine.
 		if rounding.roundBoundsTo(coefficient, bounds, &scale, multiplier) {
-			return Decimal{i: coefficient, prec: prec}, nil
+			return makeFromOwnedBigInt(coefficient, prec), nil
 		}
 	}
 	return Decimal{}, fmt.Errorf("cannot certify rounding within precision budget: %w", ErrNoConvergence)

@@ -147,8 +147,8 @@ func certifyRootRounding(t *testing.T, x *big.Rat, degree int64, prec int, got D
 	if degree <= 0 || prec < 0 || x.Sign() < 0 && degree%2 == 0 {
 		t.Fatal("invalid root-oracle case")
 	}
-	if got.prec != prec || got.i == nil || got.Sign() != 0 && got.Sign() != x.Sign() {
-		t.Fatalf("root scale, initialization, or sign mismatch: %s at scale %d", got, got.prec)
+	if got.Precision() != prec || got.IsNil() || got.Sign() != 0 && got.Sign() != x.Sign() {
+		t.Fatalf("root scale, initialization, or sign mismatch: %s at scale %d", got, got.Precision())
 	}
 	if x.Sign() == 0 {
 		if !got.IsZero() {
@@ -157,7 +157,8 @@ func certifyRootRounding(t *testing.T, x *big.Rat, degree int64, prec int, got D
 		return
 	}
 	n := big.NewInt(degree)
-	q := new(big.Int).Abs(got.i)
+	q := got.BigInt()
+	q.Abs(q)
 	target := new(big.Int).Abs(x.Num())
 	target.Mul(target, new(big.Int).Exp(big.NewInt(10), big.NewInt(degree*int64(prec)), nil))
 	target.Lsh(target, uint(degree))

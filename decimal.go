@@ -45,17 +45,58 @@ var (
 	Hundred = New(100)
 )
 
-// Decimal represents a decimal number with arbitrary precision.
+// Decimal represents an immutable arbitrary-precision decimal number.
+//
+// Values whose unscaled coefficient fits in an unsigned 128-bit integer
+// (up to ~3.4e38, 38 decimal digits) are stored inline with big == nil and
+// perform arithmetic on the stack with zero heap allocations. Values exceeding
+// 128 bits transparently fall back to big != nil.
+//
+// Layout invariant (32 bytes, 4 words):
+//   - Uninitialized (Decimal{}): big == nil, lo == 0, hi == 0, meta == 0.
+//   - Initialized zero:          big == nil, lo == 0, hi == 0, meta == flagBit | prec.
+//   - Inline non-zero:           big == nil, (lo|hi) != 0,     meta == (neg ? flagBit : 0) | prec.
+//   - BigInt fallback:           big != nil, lo == 0, hi == 0, meta == prec (|big| >= 2^128).
 type Decimal struct {
-	i    *big.Int
-	prec int
+	lo   uint64
+	hi   uint64
+	big  *big.Int
+	meta uint64
 }
 
 func init() {
+	initPow10Table()
 	precisionMultipliers[0] = big.NewInt(1) // 10^0
 	for i := 1; i <= cacheMaxPrecision; i++ {
 		precisionMultipliers[i] = new(big.Int).Mul(precisionMultipliers[i-1], tenInt)
 	}
+}
+
+func (d Decimal) isNeg() bool {
+	if d.big != nil {
+		return d.big.Sign() < 0
+	}
+	return (d.lo|d.hi) != 0 && d.meta&flagBit != 0
+}
+
+func (d Decimal) toBigInt() *big.Int {
+	if d.big != nil {
+		return new(big.Int).Set(d.big)
+	}
+	if (d.lo | d.hi) == 0 {
+		return new(big.Int)
+	}
+	return u128ToBigInt(d.lo, d.hi, d.meta&flagBit != 0)
+}
+
+func (d Decimal) borrowBigInt(scratch *big.Int) *big.Int {
+	if d.big != nil {
+		return d.big
+	}
+	if (d.lo | d.hi) == 0 {
+		return zeroInt
+	}
+	return setU128BigInt(scratch, d.lo, d.hi, d.meta&flagBit != 0)
 }
 
 func safeGetPrecisionMultiplier(prec int) *big.Int {
@@ -70,7 +111,7 @@ func safeGetPrecisionMultiplier(prec int) *big.Int {
 
 // New returns a Decimal created from value with precision 0.
 func New(value int64) Decimal {
-	return NewFromBigInt(big.NewInt(value))
+	return newFromInt64(value, 0)
 }
 
 // NewFromDecimal returns a deep copy of d. It is provided for API symmetry
@@ -81,14 +122,14 @@ func NewFromDecimal(d Decimal) Decimal {
 
 // NewFromInt returns a Decimal created from value with precision 0.
 func NewFromInt(value int) Decimal {
-	return NewFromBigInt(big.NewInt(int64(value)))
+	return newFromInt64(int64(value), 0)
 }
 
 // NewWithPrec returns a Decimal created from value with the given precision.
 // It panics if prec is negative.
 func NewWithPrec(value int64, prec int) Decimal {
 	requireNonNegativePrecision(prec)
-	return NewFromBigIntWithPrec(big.NewInt(value), prec)
+	return newFromInt64(value, prec)
 }
 
 // NewFromFloat64 returns a Decimal parsed from value.
@@ -140,10 +181,7 @@ func NewFromBigRat(value *big.Rat) (Decimal, error) {
 		unscaled.Lsh(unscaled, uint(fives-twos))
 	}
 
-	return Decimal{
-		i:    unscaled,
-		prec: prec,
-	}, nil
+	return makeFromOwnedBigInt(unscaled, prec), nil
 }
 
 // NewFromBigRatWithPrec returns a Decimal converted from value at precision prec.
@@ -171,30 +209,44 @@ func NewFromBigRatWithPrec(value *big.Rat, prec int, roundingMode RoundingMode) 
 		applyDivisionRounding(quotient, &remainder, den, roundingMode)
 	}
 
-	return Decimal{
-		i:    quotient,
-		prec: prec,
-	}, nil
+	return makeFromOwnedBigInt(quotient, prec), nil
 }
 
 // NewWithAppendPrec returns a Decimal created from value with prec trailing zeros appended.
 // It panics if prec is negative.
 func NewWithAppendPrec(value int64, prec int) Decimal {
 	requireNonNegativePrecision(prec)
-	return Decimal{
-		i:    new(big.Int).Mul(big.NewInt(value), safeGetPrecisionMultiplier(prec)),
-		prec: prec,
+	if value == 0 {
+		return makeZero(prec)
 	}
+	neg := value < 0
+	var mag uint64
+	if neg {
+		mag = uint64(-value)
+	} else {
+		mag = uint64(value)
+	}
+	if prec <= maxU128Pow10 {
+		if scaled, ov := u128Mul64(pow10u128[prec], mag); !ov {
+			return makeInline(scaled.lo, scaled.hi, neg, prec)
+		}
+	}
+	return makeFromOwnedBigInt(new(big.Int).Mul(big.NewInt(value), safeGetPrecisionMultiplier(prec)), prec)
 }
 
 // NewFromUintWithAppendPrec returns a Decimal created from value with prec trailing zeros appended.
 // It panics if prec is negative.
 func NewFromUintWithAppendPrec(value uint64, prec int) Decimal {
 	requireNonNegativePrecision(prec)
-	return Decimal{
-		i:    new(big.Int).Mul(new(big.Int).SetUint64(value), safeGetPrecisionMultiplier(prec)),
-		prec: prec,
+	if value == 0 {
+		return makeZero(prec)
 	}
+	if prec <= maxU128Pow10 {
+		if scaled, ov := u128Mul64(pow10u128[prec], value); !ov {
+			return makeInline(scaled.lo, scaled.hi, false, prec)
+		}
+	}
+	return makeFromOwnedBigInt(new(big.Int).Mul(new(big.Int).SetUint64(value), safeGetPrecisionMultiplier(prec)), prec)
 }
 
 // NewFromBigInt returns a Decimal created from value with precision 0.
@@ -206,9 +258,17 @@ func NewFromBigInt(value *big.Int) Decimal {
 // It panics if precision is negative.
 func NewFromBigIntWithPrec(value *big.Int, precision int) Decimal {
 	requireNonNegativePrecision(precision)
+	sign := value.Sign()
+	if sign == 0 {
+		return makeZero(precision)
+	}
+	if value.BitLen() <= 128 {
+		lo, hi := bigIntAbsToU128(value)
+		return makeInline(lo, hi, sign < 0, precision)
+	}
 	return Decimal{
-		i:    new(big.Int).Set(value),
-		prec: precision,
+		big:  new(big.Int).Set(value),
+		meta: uint64(precision),
 	}
 }
 
@@ -216,19 +276,19 @@ func NewFromBigIntWithPrec(value *big.Int, precision int) Decimal {
 // It panics if precision is negative.
 func NewFromInt64(value int64, precision int) Decimal {
 	requireNonNegativePrecision(precision)
-	return Decimal{
-		i:    new(big.Int).SetInt64(value),
-		prec: precision,
-	}
+	return newFromInt64(value, precision)
 }
 
 // NewFromUint64 returns a Decimal created from value with the given precision.
 // It panics if precision is negative.
 func NewFromUint64(value uint64, precision int) Decimal {
 	requireNonNegativePrecision(precision)
+	if value == 0 {
+		return makeZero(precision)
+	}
 	return Decimal{
-		i:    new(big.Int).SetUint64(value),
-		prec: precision,
+		lo:   value,
+		meta: uint64(precision),
 	}
 }
 
@@ -281,28 +341,64 @@ func NewFromString(str string) (d Decimal, err error) {
 		return Decimal{}, fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
 	}
 
-	// Parse the mantissa (number part without exponent)
+	// Parse the mantissa (number part without exponent) without allocating.
+	var intPart, fracPart string
 	var precision int
-	strs := strings.Split(str, ".")
-	combinedStr := strs[0]
-
-	if len(strs) == 2 { // has a decimal place
-		precision = len(strs[1])
-		// Maintain backward compatibility: reject formats like "1." and ".1"
-		if len(combinedStr) == 0 || precision == 0 {
+	dotIndex := strings.IndexByte(str, '.')
+	if dotIndex >= 0 {
+		intPart = str[:dotIndex]
+		fracPart = str[dotIndex+1:]
+		precision = len(fracPart)
+		// Maintain backward compatibility: reject formats like "1.", ".1", and multiple dots.
+		if len(intPart) == 0 || precision == 0 || strings.IndexByte(fracPart, '.') >= 0 {
 			return Decimal{}, fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
 		}
-		combinedStr += strs[1]
-	} else if len(strs) > 2 {
-		return Decimal{}, fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
+	} else {
+		intPart = str
 	}
 
-	if combinedStr == "" {
-		return Decimal{}, fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
-	}
-	for i := 0; i < len(combinedStr); i++ {
-		if combinedStr[i] < '0' || combinedStr[i] > '9' {
+	// Validate all digits and accumulate into u128 simultaneously.
+	const maxMul10Safe = (stdmath.MaxUint64 - 9) / 10
+	var mag u128
+	overflow := false
+	for i := 0; i < len(intPart); i++ {
+		c := intPart[i]
+		if c < '0' || c > '9' {
 			return Decimal{}, fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
+		}
+		if !overflow {
+			digit := uint64(c - '0')
+			if mag.hi == 0 && mag.lo <= maxMul10Safe {
+				mag.lo = mag.lo*10 + digit
+			} else {
+				m, ov := u128Mul64(mag, 10)
+				m, carry := u128Add(m, u128{lo: digit})
+				if ov || carry != 0 {
+					overflow = true
+				} else {
+					mag = m
+				}
+			}
+		}
+	}
+	for i := 0; i < len(fracPart); i++ {
+		c := fracPart[i]
+		if c < '0' || c > '9' {
+			return Decimal{}, fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
+		}
+		if !overflow {
+			digit := uint64(c - '0')
+			if mag.hi == 0 && mag.lo <= maxMul10Safe {
+				mag.lo = mag.lo*10 + digit
+			} else {
+				m, ov := u128Mul64(mag, 10)
+				m, carry := u128Add(m, u128{lo: digit})
+				if ov || carry != 0 {
+					overflow = true
+				} else {
+					mag = m
+				}
+			}
 		}
 	}
 
@@ -313,7 +409,27 @@ func NewFromString(str string) (d Decimal, err error) {
 		return Decimal{}, fmt.Errorf("can't convert %s to decimal: precision %d out of range: %w", str, precision, ErrInvalidFormat)
 	}
 
-	// Parse the combined string as big.Int first
+	if !overflow {
+		if mag.isZero() {
+			return Zero, nil
+		}
+		if precision < 0 {
+			shift := -precision
+			if shift <= maxU128Pow10 {
+				if scaled, ov := u128Mul128(mag, pow10u128[shift]); !ov {
+					return makeInline(scaled.lo, scaled.hi, neg, 0), nil
+				}
+			}
+		} else {
+			return makeInline(mag.lo, mag.hi, neg, precision), nil
+		}
+	}
+
+	// Slow path: magnitude exceeds 128 bits.
+	combinedStr := intPart
+	if len(fracPart) > 0 {
+		combinedStr = intPart + fracPart
+	}
 	combined, ok := new(big.Int).SetString(combinedStr, 10)
 	if !ok {
 		return Decimal{}, fmt.Errorf("failed to set decimal string %s: %w", combinedStr, ErrInvalidFormat)
@@ -326,18 +442,15 @@ func NewFromString(str string) (d Decimal, err error) {
 	}
 
 	if neg {
-		combined = new(big.Int).Neg(combined)
+		combined.Neg(combined)
 	}
 
 	// If the result is zero, precision should be 0
 	if combined.Sign() == 0 {
-		precision = 0
+		return Zero, nil
 	}
 
-	return Decimal{
-		i:    combined,
-		prec: precision,
-	}, nil
+	return makeFromOwnedBigInt(combined, precision), nil
 }
 
 // MustFromString returns a Decimal parsed from str and panics if parsing fails.
@@ -351,12 +464,7 @@ func MustFromString(str string) Decimal {
 
 // Add returns d + d2, rescaled to the larger precision of the two values.
 func (d Decimal) Add(d2 Decimal) Decimal {
-	d1, d2, maxPrec := rescalePair(d, d2)
-
-	return Decimal{
-		i:    new(big.Int).Add(d1.i, d2.i),
-		prec: maxPrec,
-	}
+	return addSub(d, d2, false)
 }
 
 // SafeAdd returns d + d2 and panics if the result is negative.
@@ -367,21 +475,12 @@ func (d Decimal) SafeAdd(d2 Decimal) Decimal {
 // AddRaw adds i coefficient units, preserving d's precision.
 // Its value is d + i*10^(-d.Precision()); for example, 1.23.AddRaw(1) is 1.24.
 func (d Decimal) AddRaw(i int64) Decimal {
-	d = initializeIfNeeded(d)
-	return Decimal{
-		i:    new(big.Int).Add(d.i, big.NewInt(i)),
-		prec: d.prec,
-	}
+	return addSubRaw(d, i, false)
 }
 
 // Sub returns d - d2, rescaled to the larger precision of the two values.
 func (d Decimal) Sub(d2 Decimal) Decimal {
-	d1, d2, maxPrec := rescalePair(d, d2)
-
-	return Decimal{
-		i:    new(big.Int).Sub(d1.i, d2.i),
-		prec: maxPrec,
-	}
+	return addSub(d, d2, true)
 }
 
 // SafeSub returns d - d2 and panics if the result is negative.
@@ -392,22 +491,201 @@ func (d Decimal) SafeSub(d2 Decimal) Decimal {
 // SubRaw subtracts i coefficient units, preserving d's precision.
 // Its value is d - i*10^(-d.Precision()); for example, 1.23.SubRaw(1) is 1.22.
 func (d Decimal) SubRaw(i int64) Decimal {
-	d = initializeIfNeeded(d)
-	return Decimal{
-		i:    new(big.Int).Sub(d.i, big.NewInt(i)),
-		prec: d.prec,
+	return addSubRaw(d, i, true)
+}
+
+func (d Decimal) rescaleUp(targetPrec int) Decimal {
+	curPrec := d.Precision()
+	if curPrec == targetPrec {
+		return d
 	}
+	if d.IsZero() {
+		return makeZero(targetPrec)
+	}
+	diff := targetPrec - curPrec
+	if d.big == nil && diff <= maxU128Pow10 {
+		if scaled, ov := u128Mul128(u128{lo: d.lo, hi: d.hi}, pow10u128[diff]); !ov {
+			return makeInline(scaled.lo, scaled.hi, d.meta&flagBit != 0, targetPrec)
+		}
+	}
+	var scratch big.Int
+	bi := d.borrowBigInt(&scratch)
+	return makeFromOwnedBigInt(new(big.Int).Mul(bi, safeGetPrecisionMultiplier(diff)), targetPrec)
+}
+
+func addSub(d, d2 Decimal, sub bool) Decimal {
+	p1, p2 := d.Precision(), d2.Precision()
+	maxPrec := max(p1, p2)
+
+	if d.IsZero() {
+		if d2.IsZero() {
+			return makeZero(maxPrec)
+		}
+		if sub {
+			d2 = d2.Neg()
+		}
+		if p2 < maxPrec {
+			return d2.rescaleUp(maxPrec)
+		}
+		return d2
+	}
+	if d2.IsZero() {
+		if p1 < maxPrec {
+			return d.rescaleUp(maxPrec)
+		}
+		return d
+	}
+
+	// Fast path: both operands are inline 128-bit values.
+	if d.big == nil && d2.big == nil {
+		a := u128{lo: d.lo, hi: d.hi}
+		b := u128{lo: d2.lo, hi: d2.hi}
+		aNeg := d.meta&flagBit != 0
+		bNeg := d2.meta&flagBit != 0
+		if sub {
+			bNeg = !bNeg
+		}
+		ok := true
+		if p1 < p2 {
+			diff := p2 - p1
+			if diff <= maxU128Pow10 {
+				var ov bool
+				a, ov = u128Mul128(a, pow10u128[diff])
+				ok = !ov
+			} else {
+				ok = false
+			}
+		} else if p2 < p1 {
+			diff := p1 - p2
+			if diff <= maxU128Pow10 {
+				var ov bool
+				b, ov = u128Mul128(b, pow10u128[diff])
+				ok = !ov
+			} else {
+				ok = false
+			}
+		}
+		if ok {
+			if aNeg == bNeg {
+				sum, carry := u128Add(a, b)
+				if carry == 0 {
+					return makeInline(sum.lo, sum.hi, aNeg, maxPrec)
+				}
+				return makeFromU128Carry(sum, carry, aNeg, maxPrec)
+			}
+			cmp := u128Cmp(a, b)
+			if cmp == 0 {
+				return makeZero(maxPrec)
+			}
+			if cmp > 0 {
+				diff, _ := u128Sub(a, b)
+				return makeInline(diff.lo, diff.hi, aNeg, maxPrec)
+			}
+			diff, _ := u128Sub(b, a)
+			return makeInline(diff.lo, diff.hi, bNeg, maxPrec)
+		}
+	}
+
+	// Slow path: big.Int arithmetic with normalization back to inline if it fits.
+	d1, d2, maxPrec := rescalePair(d, d2)
+	var s1, s2 big.Int
+	b1 := d1.borrowBigInt(&s1)
+	b2 := d2.borrowBigInt(&s2)
+	res := new(big.Int)
+	if sub {
+		res.Sub(b1, b2)
+	} else {
+		res.Add(b1, b2)
+	}
+	return makeFromOwnedBigInt(res, maxPrec)
+}
+
+func addSubRaw(d Decimal, i int64, sub bool) Decimal {
+	prec := d.Precision()
+	if i == 0 {
+		if d.IsNil() {
+			return Zero
+		}
+		return d
+	}
+	bNeg := i < 0
+	var bMag uint64
+	if bNeg {
+		bMag = uint64(-i)
+	} else {
+		bMag = uint64(i)
+	}
+	if sub {
+		bNeg = !bNeg
+	}
+	if d.IsZero() {
+		return makeInline(bMag, 0, bNeg, prec)
+	}
+	if d.big == nil {
+		a := u128{lo: d.lo, hi: d.hi}
+		aNeg := d.meta&flagBit != 0
+		b := u128{lo: bMag}
+		if aNeg == bNeg {
+			sum, carry := u128Add(a, b)
+			if carry == 0 {
+				return makeInline(sum.lo, sum.hi, aNeg, prec)
+			}
+			return makeFromU128Carry(sum, carry, aNeg, prec)
+		}
+		cmp := u128Cmp(a, b)
+		if cmp == 0 {
+			return makeZero(prec)
+		}
+		if cmp > 0 {
+			diff, _ := u128Sub(a, b)
+			return makeInline(diff.lo, diff.hi, aNeg, prec)
+		}
+		diff, _ := u128Sub(b, a)
+		return makeInline(diff.lo, diff.hi, bNeg, prec)
+	}
+	res := new(big.Int).SetInt64(i)
+	if sub {
+		res.Sub(d.big, res)
+	} else {
+		res.Add(d.big, res)
+	}
+	return makeFromOwnedBigInt(res, prec)
 }
 
 // Mul returns d * d2 rounded according to roundingMode.
 func (d Decimal) Mul(d2 Decimal, roundingMode RoundingMode) Decimal {
 	validateRoundingMode(roundingMode)
-	d = initializeIfNeeded(d)
-	d2 = initializeIfNeeded(d2)
-	product := new(big.Int).Mul(d.i, d2.i)
+	p1, p2 := d.Precision(), d2.Precision()
+	targetPrec := max(p1, p2)
+	if d.IsZero() || d2.IsZero() {
+		return makeZero(targetPrec)
+	}
 	// At max(input scales), only min(input scales) product digits are
 	// discarded. Avoid both operand expansion and adding their scales.
-	discard := min(d.prec, d2.prec)
+	discard := min(p1, p2)
+
+	if d.big == nil && d2.big == nil {
+		neg := (d.meta&flagBit != 0) != (d2.meta&flagBit != 0)
+		a := u128{lo: d.lo, hi: d.hi}
+		b := u128{lo: d2.lo, hi: d2.hi}
+		if discard == 0 {
+			if prod, ov := u128Mul128(a, b); !ov {
+				return makeInline(prod.lo, prod.hi, neg, targetPrec)
+			}
+		} else if discard >= 78 {
+			// |a*b| < 2^256 < 10^78 / 2.
+			return finishTinyRounding(neg, targetPrec, roundingMode)
+		} else if discard <= maxU128Pow10 {
+			prod256 := u128MulWide(a, b)
+			div := pow10u128[discard]
+			if quo, rem, ov := u256DivU128(prod256, div); !ov {
+				return finishDivRounding(quo, rem, div, neg, targetPrec, roundingMode)
+			}
+		}
+	}
+
+	var s1, s2 big.Int
+	product := new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
 	if discard > 0 && product.Sign() != 0 {
 		var remainder big.Int
 		divisor := safeGetPrecisionMultiplier(discard)
@@ -416,7 +694,7 @@ func (d Decimal) Mul(d2 Decimal, roundingMode RoundingMode) Decimal {
 			applyDivisionRounding(product, &remainder, divisor, roundingMode)
 		}
 	}
-	return Decimal{i: product, prec: max(d.prec, d2.prec)}
+	return makeFromOwnedBigInt(product, targetPrec)
 }
 
 // MulWithPrec returns d*d2 rounded once to prec decimal places using roundingMode.
@@ -428,14 +706,48 @@ func (d Decimal) Mul(d2 Decimal, roundingMode RoundingMode) Decimal {
 func (d Decimal) MulWithPrec(d2 Decimal, prec int, roundingMode RoundingMode) Decimal {
 	requireNonNegativePrecision(prec)
 	validateRoundingMode(roundingMode)
-	d = initializeIfNeeded(d)
-	d2 = initializeIfNeeded(d2)
-	product := new(big.Int).Mul(d.i, d2.i)
-	if product.Sign() == 0 {
-		return Decimal{i: product, prec: prec}
+	if d.IsZero() || d2.IsZero() {
+		return makeZero(prec)
 	}
+	p1, p2 := d.Precision(), d2.Precision()
 	// Two nonnegative int scales fit in uint even when their int sum overflows.
-	scale := uint(d.prec) + uint(d2.prec)
+	scale := uint(p1) + uint(p2)
+
+	if d.big == nil && d2.big == nil {
+		neg := (d.meta&flagBit != 0) != (d2.meta&flagBit != 0)
+		a := u128{lo: d.lo, hi: d.hi}
+		b := u128{lo: d2.lo, hi: d2.hi}
+		if scale == uint(prec) {
+			if prod, ov := u128Mul128(a, b); !ov {
+				return makeInline(prod.lo, prod.hi, neg, prec)
+			}
+		} else if scale < uint(prec) {
+			pad := uint(prec) - scale
+			if pad <= maxU128Pow10 {
+				if prod, ov1 := u128Mul128(a, b); !ov1 {
+					if scaled, ov2 := u128Mul128(prod, pow10u128[pad]); !ov2 {
+						return makeInline(scaled.lo, scaled.hi, neg, prec)
+					}
+				}
+			}
+		} else {
+			discard := scale - uint(prec)
+			if discard >= 78 {
+				// |a*b| < 2^256 < 10^78 / 2.
+				return finishTinyRounding(neg, prec, roundingMode)
+			}
+			if discard <= maxU128Pow10 {
+				prod256 := u128MulWide(a, b)
+				div := pow10u128[discard]
+				if quo, rem, ov := u256DivU128(prod256, div); !ov {
+					return finishDivRounding(quo, rem, div, neg, prec, roundingMode)
+				}
+			}
+		}
+	}
+
+	var s1, s2 big.Int
+	product := new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
 	if scale < uint(prec) {
 		product.Mul(product, safeGetPrecisionMultiplier(int(uint(prec)-scale)))
 	} else if scale > uint(prec) {
@@ -457,7 +769,7 @@ func (d Decimal) MulWithPrec(d2 Decimal, prec int, roundingMode RoundingMode) De
 			applyDivisionRounding(product, &remainder, divisor, roundingMode)
 		}
 	}
-	return Decimal{i: product, prec: prec}
+	return makeFromOwnedBigInt(product, prec)
 }
 
 // MulDown returns d * d2 rounded down.
@@ -467,15 +779,22 @@ func (d Decimal) MulDown(d2 Decimal) Decimal {
 
 // MulExact returns d * d2 without rounding, using the sum of input precisions.
 func (d Decimal) MulExact(d2 Decimal) Decimal {
-	d = initializeIfNeeded(d)
-	d2 = initializeIfNeeded(d2)
-	if d.prec > stdmath.MaxInt32 || d2.prec > stdmath.MaxInt32-d.prec {
+	p1, p2 := d.Precision(), d2.Precision()
+	if p1 > stdmath.MaxInt32 || p2 > stdmath.MaxInt32-p1 {
 		panic(fmt.Errorf("precision overflow: %w", ErrOverflow))
 	}
-	return Decimal{
-		i:    new(big.Int).Mul(d.i, d2.i),
-		prec: d.prec + d2.prec,
+	targetPrec := p1 + p2
+	if d.IsZero() || d2.IsZero() {
+		return makeZero(targetPrec)
 	}
+	if d.big == nil && d2.big == nil {
+		if prod, ov := u128Mul128(u128{lo: d.lo, hi: d.hi}, u128{lo: d2.lo, hi: d2.hi}); !ov {
+			neg := (d.meta&flagBit != 0) != (d2.meta&flagBit != 0)
+			return makeInline(prod.lo, prod.hi, neg, targetPrec)
+		}
+	}
+	var s1, s2 big.Int
+	return makeFromOwnedBigInt(new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2)), targetPrec)
 }
 
 // QuoWithPrec returns d / d2 rounded to prec decimal places using roundingMode.
@@ -483,23 +802,64 @@ func (d Decimal) MulExact(d2 Decimal) Decimal {
 func (d Decimal) QuoWithPrec(d2 Decimal, prec int, roundingMode RoundingMode) Decimal {
 	requireNonNegativePrecision(prec)
 	validateRoundingMode(roundingMode)
-	d = initializeIfNeeded(d)
-	d2 = initializeIfNeeded(d2)
-	if d2.i.Sign() == 0 {
+	if d2.IsZero() {
 		panic(ErrDivideByZero)
+	}
+	if d.IsZero() {
+		return makeZero(prec)
 	}
 
 	// Compute the coefficient at the requested scale directly. Rounding at
 	// the input scale first can turn a non-tie into a tie at the final scale.
-	num, den := d.i, d2.i
-	if d.i.Sign() == 0 {
-		return NewWithPrec(0, prec)
-	}
-	shift := prec - d.prec
-	if shift > stdmath.MaxInt-d2.prec {
+	p1, p2 := d.Precision(), d2.Precision()
+	shift := prec - p1
+	if shift > stdmath.MaxInt-p2 {
 		panic(fmt.Errorf("division scale overflow: %w", ErrOverflow))
 	}
-	shift += d2.prec
+	shift += p2
+
+	if d.big == nil && d2.big == nil {
+		neg := (d.meta&flagBit != 0) != (d2.meta&flagBit != 0)
+		num := u128{lo: d.lo, hi: d.hi}
+		den := u128{lo: d2.lo, hi: d2.hi}
+		if shift == 0 {
+			quo, rem := u128Div128(num, den)
+			return finishDivRounding(quo, rem, den, neg, prec, roundingMode)
+		}
+		if shift > 0 {
+			if shift <= maxU128Pow10 {
+				num256 := u128MulWide(num, pow10u128[shift])
+				if quo, rem, ov := u256DivU128(num256, den); !ov {
+					return finishDivRounding(quo, rem, den, neg, prec, roundingMode)
+				}
+			}
+		} else {
+			negShift := -shift
+			if negShift > maxU128Pow10 {
+				// 2*num < 2^129 < 10^39 <= den * 10^(-shift).
+				return finishTinyRounding(neg, prec, roundingMode)
+			}
+			den256 := u128MulWide(den, pow10u128[negShift])
+			if (den256[2] | den256[3]) == 0 {
+				scaledDen := u128{lo: den256[0], hi: den256[1]}
+				quo, rem := u128Div128(num, scaledDen)
+				return finishDivRounding(quo, rem, scaledDen, neg, prec, roundingMode)
+			}
+			// den256 >= 2^128 > num, so truncated quotient is 0 and rem = num != 0.
+			twiceNum := u256{
+				num.lo << 1,
+				(num.hi << 1) | (num.lo >> 63),
+				num.hi >> 63,
+				0,
+			}
+			cmp := u256Cmp(twiceNum, den256)
+			return finishZeroQuoRounding(cmp, neg, prec, roundingMode)
+		}
+	}
+
+	var s1, s2 big.Int
+	num := d.borrowBigInt(&s1)
+	den := d2.borrowBigInt(&s2)
 	if shift > 0 {
 		num = new(big.Int).Mul(num, safeGetPrecisionMultiplier(shift))
 	} else if shift < 0 {
@@ -509,13 +869,13 @@ func (d Decimal) QuoWithPrec(d2 Decimal, prec int, roundingMode RoundingMode) De
 	if rem.Sign() != 0 {
 		applyDivisionRounding(quo, rem, den, roundingMode)
 	}
-	return Decimal{i: quo, prec: prec}
+	return makeFromOwnedBigInt(quo, prec)
 }
 
 // Quo returns d / d2 rounded according to roundingMode.
 // It panics if d2 is zero or roundingMode is invalid.
 func (d Decimal) Quo(d2 Decimal, roundingMode RoundingMode) Decimal {
-	return d.QuoWithPrec(d2, max(d.prec, d2.prec), roundingMode)
+	return d.QuoWithPrec(d2, max(d.Precision(), d2.Precision()), roundingMode)
 }
 
 // QuoDown returns d / d2 rounded down.
@@ -576,13 +936,50 @@ func (d Decimal) RoundWithPrec(prec int) Decimal {
 // QuoRem returns the quotient truncated toward zero and the corresponding remainder.
 // It panics if d2 is zero.
 func (d Decimal) QuoRem(d2 Decimal) (Decimal, Decimal) {
-	d1, d2, maxPrec := rescalePair(d, d2)
-	if d2.i.Sign() == 0 {
+	if d2.IsZero() {
 		panic(ErrDivideByZero)
 	}
+	p1, p2 := d.Precision(), d2.Precision()
+	maxPrec := max(p1, p2)
+	if d.IsZero() {
+		return Zero, makeZero(maxPrec)
+	}
 
-	quo, rem := new(big.Int).QuoRem(d1.i, d2.i, new(big.Int))
-	return Decimal{i: quo, prec: 0}, Decimal{i: rem, prec: maxPrec}
+	if d.big == nil && d2.big == nil {
+		a := u128{lo: d.lo, hi: d.hi}
+		b := u128{lo: d2.lo, hi: d2.hi}
+		aNeg := d.meta&flagBit != 0
+		bNeg := d2.meta&flagBit != 0
+		ok := true
+		if p1 < p2 {
+			diff := p2 - p1
+			if diff <= maxU128Pow10 {
+				var ov bool
+				a, ov = u128Mul128(a, pow10u128[diff])
+				ok = !ov
+			} else {
+				ok = false
+			}
+		} else if p2 < p1 {
+			diff := p1 - p2
+			if diff <= maxU128Pow10 {
+				var ov bool
+				b, ov = u128Mul128(b, pow10u128[diff])
+				ok = !ov
+			} else {
+				ok = false
+			}
+		}
+		if ok {
+			q, r := u128Div128(a, b)
+			return makeInline(q.lo, q.hi, aNeg != bNeg, 0), makeInline(r.lo, r.hi, aNeg, maxPrec)
+		}
+	}
+
+	d1, d2, maxPrec := rescalePair(d, d2)
+	var s1, s2 big.Int
+	quo, rem := new(big.Int).QuoRem(d1.borrowBigInt(&s1), d2.borrowBigInt(&s2), new(big.Int))
+	return makeFromOwnedBigInt(quo, 0), makeFromOwnedBigInt(rem, maxPrec)
 }
 
 // Mod returns the same remainder component as QuoRem (truncated division).
@@ -594,21 +991,45 @@ func (d Decimal) Mod(d2 Decimal) Decimal {
 
 // IntPart returns the integer part of d.
 func (d Decimal) IntPart() *big.Int {
-	d = initializeIfNeeded(d)
-	if d.prec == 0 {
-		return new(big.Int).Set(d.i)
+	if d.IsZero() {
+		return new(big.Int)
 	}
-	if d.prec >= d.i.BitLen() {
+	prec := d.Precision()
+	if prec == 0 {
+		return d.toBigInt()
+	}
+	if d.big == nil {
+		if prec > maxU128Pow10 {
+			return new(big.Int)
+		}
+		q, _ := u128Div128(u128{lo: d.lo, hi: d.hi}, pow10u128[prec])
+		return u128ToBigInt(q.lo, q.hi, d.meta&flagBit != 0)
+	}
+	if prec >= d.big.BitLen() {
 		// |coefficient| < 2^BitLen <= 10^prec, so the integer part is zero.
 		return new(big.Int)
 	}
-	return new(big.Int).Quo(d.i, safeGetPrecisionMultiplier(d.prec))
+	return new(big.Int).Quo(d.big, safeGetPrecisionMultiplier(prec))
 }
 
 // Remainder returns the integer part and fractional part of d.
 func (d Decimal) Remainder() (intPart *big.Int, fractionPart *big.Int) {
-	d = initializeIfNeeded(d)
-	return new(big.Int).QuoRem(d.i, safeGetPrecisionMultiplier(d.prec), new(big.Int))
+	if d.IsZero() {
+		return new(big.Int), new(big.Int)
+	}
+	prec := d.Precision()
+	if prec == 0 {
+		return d.toBigInt(), new(big.Int)
+	}
+	if d.big == nil {
+		if prec > maxU128Pow10 {
+			return new(big.Int), d.toBigInt()
+		}
+		q, r := u128Div128(u128{lo: d.lo, hi: d.hi}, pow10u128[prec])
+		neg := d.meta&flagBit != 0
+		return u128ToBigInt(q.lo, q.hi, neg), u128ToBigInt(r.lo, r.hi, neg)
+	}
+	return new(big.Int).QuoRem(d.big, safeGetPrecisionMultiplier(prec), new(big.Int))
 }
 
 // Power returns d raised to power at d's precision using RoundHalfEven.
@@ -617,41 +1038,44 @@ func (d Decimal) Remainder() (intPart *big.Int, fractionPart *big.Int) {
 // intermediate would exceed the supported precision or integer bit length.
 func (d Decimal) Power(power int64) Decimal {
 	d = initializeIfNeeded(d)
+	prec := d.Precision()
 	if power == 0 {
-		return One.Rescale(d.prec, RoundUnnecessary)
+		return One.Rescale(prec, RoundUnnecessary)
 	}
 	if d.IsZero() {
 		if power < 0 {
 			panic(ErrDivideByZero)
 		}
-		return NewWithPrec(0, d.prec)
+		return makeZero(prec)
 	}
 	// Strip redundant scale before exponentiation, including the +/-1 cases.
 	base := d.StripTrailingZeros()
+	basePrec := base.Precision()
 	magnitude := uint64(power)
 	if power < 0 {
 		magnitude = uint64(-(power + 1)) + 1
 	}
-	if base.prec == 0 && new(big.Int).Abs(base.i).Cmp(oneInt) == 0 {
+	if basePrec == 0 && base.big == nil && base.hi == 0 && base.lo == 1 {
 		result := One
 		if base.IsNegative() && magnitude%2 != 0 {
 			result = result.Neg()
 		}
-		return result.Rescale(d.prec, RoundUnnecessary)
+		return result.Rescale(prec, RoundUnnecessary)
 	}
 	// MulExact already limits intermediate scales to MaxInt32. Check before
 	// exponentiation as well, so MinInt64 cannot wrap or request an impossible
 	// big.Int allocation. Apply the same bound to the coefficient's bit length.
-	size := max(1, base.prec, base.i.BitLen())
+	size := max(1, basePrec, base.BitLen())
 	if magnitude > uint64(stdmath.MaxInt32)/uint64(size) {
 		panic(fmt.Errorf("power overflow: %w", ErrOverflow))
 	}
-	coeff := new(big.Int).Exp(base.i, new(big.Int).SetUint64(magnitude), nil)
-	exact := Decimal{i: coeff, prec: base.prec * int(magnitude)}
+	var scratch big.Int
+	coeff := new(big.Int).Exp(base.borrowBigInt(&scratch), new(big.Int).SetUint64(magnitude), nil)
+	exact := makeFromOwnedBigInt(coeff, basePrec*int(magnitude))
 	if power < 0 {
-		return One.QuoWithPrec(exact, d.prec, RoundHalfEven)
+		return One.QuoWithPrec(exact, prec, RoundHalfEven)
 	}
-	return exact.Rescale(d.prec, RoundHalfEven)
+	return exact.Rescale(prec, RoundHalfEven)
 }
 
 // Sqrt returns an approximate square root of d.
@@ -758,7 +1182,6 @@ func (d Decimal) Log2WithPrec(prec int) (Decimal, error) { return certifiedLog(d
 // RescaleDown returns d rescaled to prec decimal places using RoundDown.
 // It panics if prec is negative.
 func (d Decimal) RescaleDown(prec int) Decimal {
-	d = initializeIfNeeded(d)
 	return d.Rescale(prec, RoundDown)
 }
 
@@ -767,24 +1190,33 @@ func (d Decimal) RescaleDown(prec int) Decimal {
 func (d Decimal) Rescale(prec int, roundingMode RoundingMode) Decimal {
 	requireNonNegativePrecision(prec)
 	validateRoundingMode(roundingMode)
-	d = initializeIfNeeded(d)
-	if d.prec == prec {
+	if d.IsZero() {
+		return makeZero(prec)
+	}
+	curPrec := d.Precision()
+	if curPrec == prec {
 		return d
 	}
 
-	diff := d.prec - prec
+	diff := curPrec - prec
 	if diff < 0 {
 		// Increasing scale is exact.
-		return Decimal{
-			i:    new(big.Int).Mul(d.i, safeGetPrecisionMultiplier(-diff)),
-			prec: prec,
+		return d.rescaleUp(prec)
+	}
+
+	if d.big == nil {
+		neg := d.meta&flagBit != 0
+		if diff > maxU128Pow10 {
+			// |mag| < 2^128 < 10^39 / 2.
+			return finishTinyRounding(neg, prec, roundingMode)
 		}
+		div := pow10u128[diff]
+		quo, rem := u128Div128(u128{lo: d.lo, hi: d.hi}, div)
+		return finishDivRounding(quo, rem, div, neg, prec, roundingMode)
 	}
-	rounded := Decimal{i: d.i, prec: diff}.round(roundingMode)
-	return Decimal{
-		i:    rounded.i,
-		prec: prec,
-	}
+
+	rounded := roundBigInt(d.big, diff, roundingMode)
+	return makeFromOwnedBigInt(rounded, prec)
 }
 
 // Shift returns d multiplied by 10^places exactly.
@@ -796,50 +1228,81 @@ func (d Decimal) Shift(places int) Decimal {
 	if places == 0 {
 		return d
 	}
-
-	if places < 0 && int64(d.prec) > stdmath.MaxInt64+int64(places) {
+	curPrec := d.Precision()
+	if places < 0 && int64(curPrec) > stdmath.MaxInt64+int64(places) {
 		panic(fmt.Errorf("precision overflow: %w", ErrOverflow))
 	}
-	targetPrec := int64(d.prec) - int64(places)
+	targetPrec := int64(curPrec) - int64(places)
 	if targetPrec < 0 {
-		return Decimal{
-			i:    new(big.Int).Mul(d.i, safeGetPrecisionMultiplier(int(-targetPrec))),
-			prec: 0,
+		if d.IsZero() {
+			return Zero
 		}
+		shift := int(-targetPrec)
+		if d.big == nil && shift <= maxU128Pow10 {
+			if scaled, ov := u128Mul128(u128{lo: d.lo, hi: d.hi}, pow10u128[shift]); !ov {
+				return makeInline(scaled.lo, scaled.hi, d.meta&flagBit != 0, 0)
+			}
+		}
+		var scratch big.Int
+		return makeFromOwnedBigInt(new(big.Int).Mul(d.borrowBigInt(&scratch), safeGetPrecisionMultiplier(shift)), 0)
 	}
 	if targetPrec > stdmath.MaxInt32 {
 		panic(fmt.Errorf("precision overflow: %w", ErrOverflow))
 	}
-	return Decimal{
-		i:    d.i,
-		prec: int(targetPrec),
-	}
+	d.meta = (d.meta & flagBit) | uint64(targetPrec)
+	return d
 }
 
 // StripTrailingZeros returns a Decimal which is numerically equal to this one
 // but with any trailing zeros removed from the representation.
 func (d Decimal) StripTrailingZeros() Decimal {
-	d = initializeIfNeeded(d)
-	if d.i.Sign() == 0 {
+	if d.IsZero() {
 		return Zero
 	}
-	if d.prec == 0 {
+	prec := d.Precision()
+	if prec == 0 {
 		return d
 	}
 
-	// Fast path for values that fit in int64: use native arithmetic (zero allocs
-	// when no trailing zeros, one alloc otherwise).
-	if d.i.IsInt64() {
-		v := d.i.Int64()
-		if v%10 != 0 {
+	if d.big == nil {
+		neg := d.meta&flagBit != 0
+		if d.hi == 0 {
+			v := d.lo
+			if v%10 != 0 {
+				return d
+			}
+			k := 0
+			for k < prec && v%10 == 0 {
+				v /= 10
+				k++
+			}
+			return makeInline(v, 0, neg, prec-k)
+		}
+		mag := u128{lo: d.lo, hi: d.hi}
+		q, r := u128Div64(mag, 10)
+		if r != 0 {
 			return d
 		}
-		k := 0
-		for k < d.prec && v%10 == 0 {
-			v /= 10
+		mag = q
+		k := 1
+		const pow10_9 uint64 = 1_000_000_000
+		for prec-k >= 9 {
+			q, r = u128Div64(mag, pow10_9)
+			if r != 0 {
+				break
+			}
+			mag = q
+			k += 9
+		}
+		for k < prec {
+			q, r = u128Div64(mag, 10)
+			if r != 0 {
+				break
+			}
+			mag = q
 			k++
 		}
-		return Decimal{i: big.NewInt(v), prec: d.prec - k}
+		return makeInline(mag.lo, mag.hi, neg, prec-k)
 	}
 
 	// Large numbers: pre-allocate quo and mod, then binary search.
@@ -847,7 +1310,7 @@ func (d Decimal) StripTrailingZeros() Decimal {
 	mod := new(big.Int)
 
 	// Quick check: if last digit is non-zero, no trailing zeros.
-	quo.QuoRem(d.i, tenInt, mod)
+	quo.QuoRem(d.big, tenInt, mod)
 	if mod.Sign() != 0 {
 		return d
 	}
@@ -855,10 +1318,10 @@ func (d Decimal) StripTrailingZeros() Decimal {
 	// Binary search for the number of trailing zeros k (known k >= 1).
 	// 10^k > 2^(3*k), so the coefficient bounds the possible tail
 	// independently of its scale. This also keeps midpoints from overflowing.
-	lo, hi := 1, min(d.prec, (d.i.BitLen()-1)/3)
+	lo, hi := 1, min(prec, (d.big.BitLen()-1)/3)
 	for lo < hi {
 		mid := lo + (hi-lo+1)/2
-		quo.QuoRem(d.i, safeGetPrecisionMultiplier(mid), mod)
+		quo.QuoRem(d.big, safeGetPrecisionMultiplier(mid), mod)
 		if mod.Sign() == 0 {
 			lo = mid
 		} else {
@@ -866,11 +1329,8 @@ func (d Decimal) StripTrailingZeros() Decimal {
 		}
 	}
 
-	value := new(big.Int).Quo(d.i, safeGetPrecisionMultiplier(lo))
-	return Decimal{
-		i:    value,
-		prec: d.prec - lo,
-	}
+	value := new(big.Int).Quo(d.big, safeGetPrecisionMultiplier(lo))
+	return makeFromOwnedBigInt(value, prec-lo)
 }
 
 // SignificantFigures returns d rounded to figures significant figures.
@@ -891,32 +1351,48 @@ func (d Decimal) SignificantFigures(figures int, roundingMode RoundingMode) Deci
 	// product to get a lower estimate. The fixed-point error is at most
 	// b/2^64 < 0.5, so the total uncertainty is < 1 digit.
 	const log10TwoFixed = 0x4d104d427de7fbcc // floor(log10(2) * 2^64)
-	lower, _ := bits.Mul64(uint64(d.i.BitLen()-1), log10TwoFixed)
+	lower, _ := bits.Mul64(uint64(d.BitLen()-1), log10TwoFixed)
 	digits := int(lower) + 1
 	if figures > digits {
 		return d
 	}
-	if d.i.CmpAbs(safeGetPrecisionMultiplier(digits)) >= 0 {
+	if d.big == nil {
+		if digits <= maxU128Pow10 && u128Cmp(u128{lo: d.lo, hi: d.hi}, pow10u128[digits]) >= 0 {
+			digits++
+		}
+	} else if d.big.CmpAbs(safeGetPrecisionMultiplier(digits)) >= 0 {
 		digits++
 	}
 	if figures == digits {
 		return d
 	}
 	discard := digits - figures
-	targetPrec := d.prec - discard
+	curPrec := d.Precision()
+	targetPrec := curPrec - discard
 	if targetPrec >= 0 {
 		return d.Rescale(targetPrec, roundingMode)
 	}
 
 	// Round to tens/hundreds/etc. when significant figures fall within the integer part.
-	rounded := Decimal{
-		i:    d.i,
-		prec: discard,
-	}.round(roundingMode)
-	return Decimal{
-		i:    rounded.i.Mul(rounded.i, safeGetPrecisionMultiplier(-targetPrec)),
-		prec: 0,
+	if d.big == nil && discard <= maxU128Pow10 {
+		neg := d.meta&flagBit != 0
+		div := pow10u128[discard]
+		quo, rem := u128Div128(u128{lo: d.lo, hi: d.hi}, div)
+		rounded := finishDivRounding(quo, rem, div, neg, 0, roundingMode)
+		shift := -targetPrec
+		if rounded.big == nil && shift <= maxU128Pow10 {
+			if scaled, ov := u128Mul128(u128{lo: rounded.lo, hi: rounded.hi}, pow10u128[shift]); !ov {
+				return makeInline(scaled.lo, scaled.hi, rounded.isNeg(), 0)
+			}
+		}
+		var rs big.Int
+		return makeFromOwnedBigInt(new(big.Int).Mul(rounded.borrowBigInt(&rs), safeGetPrecisionMultiplier(shift)), 0)
 	}
+
+	var scratch big.Int
+	rounded := roundBigInt(d.borrowBigInt(&scratch), discard, roundingMode)
+	rounded.Mul(rounded, safeGetPrecisionMultiplier(-targetPrec))
+	return makeFromOwnedBigInt(rounded, 0)
 }
 
 // MustNonNegative returns d and panics if d is negative.
@@ -948,25 +1424,65 @@ func (d Decimal) Cmp(d2 Decimal) int {
 	if sign == 0 {
 		return 0
 	}
-	if d.prec == d2.prec {
-		return d.i.Cmp(d2.i)
+	p1, p2 := d.Precision(), d2.Precision()
+	if p1 == p2 {
+		if d.big == nil && d2.big == nil {
+			c := u128Cmp(u128{lo: d.lo, hi: d.hi}, u128{lo: d2.lo, hi: d2.hi})
+			if sign < 0 {
+				return -c
+			}
+			return c
+		}
+		if d.big != nil && d2.big != nil {
+			return d.big.Cmp(d2.big)
+		}
+		// Normalization invariant: big != nil strictly exceeds any inline uint128.
+		if d.big != nil {
+			return sign
+		}
+		return -sign
 	}
-	if d.prec > d2.prec {
-		return -d2.Cmp(d)
+	swapped := false
+	if p1 > p2 {
+		d, d2 = d2, d
+		p1, p2 = p2, p1
+		sign = -sign
+		swapped = true
 	}
-	// Here d has the smaller scale. Bound its rescaled magnitude using
-	// 2^(3*shift) < 10^shift < 2^(4*shift), without constructing 10^shift
-	// or overflowing native integers. Close magnitudes use exact rescaling.
-	shift := d2.prec - d.prec
-	gap := d2.i.BitLen() - d.i.BitLen()
+	// Here d has the smaller scale (p1 < p2).
+	shift := p2 - p1
+	if d.big == nil && d2.big == nil {
+		if shift > maxU128Pow10 {
+			// |d| * 10^shift >= 10^39 > 2^128 > |d2|.
+			return sign
+		}
+		scaled, ov := u128Mul128(u128{lo: d.lo, hi: d.hi}, pow10u128[shift])
+		if ov {
+			// |d| * 10^shift >= 2^128 > |d2|.
+			return sign
+		}
+		c := u128Cmp(scaled, u128{lo: d2.lo, hi: d2.hi})
+		if sign < 0 {
+			return -c
+		}
+		return c
+	}
+	// Bound rescaled magnitude using 2^(3*shift) < 10^shift < 2^(4*shift),
+	// without constructing 10^shift or overflowing native integers.
+	gap := d2.BitLen() - d.BitLen()
 	if gap < 0 || shift > gap/3 {
 		return sign
 	}
 	if gap > 0 && shift <= (gap-1)/4 {
 		return -sign
 	}
-	d1, d2, _ := rescalePair(d, d2)
-	return d1.i.Cmp(d2.i)
+	var s1, s2 big.Int
+	b1 := new(big.Int).Mul(d.borrowBigInt(&s1), safeGetPrecisionMultiplier(shift))
+	c := b1.Cmp(d2.borrowBigInt(&s2))
+	if swapped {
+		return -c
+	}
+	return c
 }
 
 // Equal returns true if d and d2 are equal.
@@ -1005,8 +1521,16 @@ func (d Decimal) LTE(d2 Decimal) bool {
 //	 0 if d == 0
 //	+1 if d > 0
 func (d Decimal) Sign() int {
-	d = initializeIfNeeded(d)
-	return d.i.Sign()
+	if d.big != nil {
+		return d.big.Sign()
+	}
+	if (d.lo | d.hi) == 0 {
+		return 0
+	}
+	if d.meta&flagBit != 0 {
+		return -1
+	}
+	return 1
 }
 
 // IsNegative returns true if d is negative.
@@ -1016,12 +1540,12 @@ func (d Decimal) IsNegative() bool {
 
 // IsNil returns true if d has no underlying value.
 func (d Decimal) IsNil() bool {
-	return d.i == nil
+	return d.big == nil && (d.lo|d.hi) == 0 && d.meta&flagBit == 0
 }
 
 // IsZero returns true if d is zero or nil.
 func (d Decimal) IsZero() bool {
-	return d.IsNil() || d.Sign() == 0
+	return d.big == nil && (d.lo|d.hi) == 0
 }
 
 // IsNotZero returns true if d is not zero.
@@ -1036,15 +1560,25 @@ func (d Decimal) IsPositive() bool {
 
 // IsInteger returns true if d has no fractional part.
 func (d Decimal) IsInteger() bool {
-	d = initializeIfNeeded(d)
-	if d.prec == 0 || d.i.Sign() == 0 {
+	if d.IsZero() {
 		return true
 	}
-	if d.prec >= d.i.BitLen() {
+	prec := d.Precision()
+	if prec == 0 {
+		return true
+	}
+	if d.big == nil {
+		if prec > maxU128Pow10 {
+			return false
+		}
+		_, rem := u128Div128(u128{lo: d.lo, hi: d.hi}, pow10u128[prec])
+		return rem.isZero()
+	}
+	if prec >= d.big.BitLen() {
 		return false
 	}
 	var remainder big.Int
-	return remainder.Rem(d.i, safeGetPrecisionMultiplier(d.prec)).Sign() == 0
+	return remainder.Rem(d.big, safeGetPrecisionMultiplier(prec)).Sign() == 0
 }
 
 // HasFraction returns true if d has a fractional part.
@@ -1054,79 +1588,120 @@ func (d Decimal) HasFraction() bool {
 
 // Neg returns the negated decimal.
 func (d Decimal) Neg() Decimal {
-	d = initializeIfNeeded(d)
-	return Decimal{new(big.Int).Neg(d.i), d.prec}
+	if d.big != nil {
+		return Decimal{big: new(big.Int).Neg(d.big), meta: d.meta}
+	}
+	if (d.lo | d.hi) == 0 {
+		return makeZero(d.Precision())
+	}
+	d.meta ^= flagBit
+	return d
 }
 
 // Abs returns the absolute value of d.
 func (d Decimal) Abs() Decimal {
-	d = initializeIfNeeded(d)
-	if d.IsNegative() {
-		return d.Neg()
+	if d.big != nil {
+		if d.big.Sign() < 0 {
+			return Decimal{big: new(big.Int).Neg(d.big), meta: d.meta}
+		}
+		return d
 	}
-	// We can return d directly, because there is no way to modify the value of d.i
+	if (d.lo | d.hi) == 0 {
+		return makeZero(d.Precision())
+	}
+	d.meta &^= flagBit
 	return d
 }
 
 // BigInt returns a copy of the underlying big.Int value.
 func (d Decimal) BigInt() *big.Int {
-	d = initializeIfNeeded(d)
-	cp := new(big.Int)
-	return cp.Set(d.i)
+	return d.toBigInt()
 }
 
 // BigRat returns d as an exact rational value.
 func (d Decimal) BigRat() *big.Rat {
-	d = initializeIfNeeded(d)
-	// big.Rat.SetFrac copies its inputs internally, so passing the cached
-	// precision multiplier directly is safe and avoids a redundant alloc.
-	return new(big.Rat).SetFrac(d.i, safeGetPrecisionMultiplier(d.prec))
+	prec := d.Precision()
+	var scratch big.Int
+	// big.Rat.SetFrac copies its inputs internally, so passing the borrowed
+	// coefficient and cached precision multiplier directly is safe.
+	return new(big.Rat).SetFrac(d.borrowBigInt(&scratch), safeGetPrecisionMultiplier(prec))
 }
 
 // Float64 returns the nearest float64 value for d and whether it is exact.
 func (d Decimal) Float64() (float64, bool) {
-	d = initializeIfNeeded(d)
-	if d.i.Sign() == 0 {
+	if d.IsZero() {
 		return 0, true
 	}
-	if d.prec == 0 {
-		value, accuracy := d.i.Float64()
+	prec := d.Precision()
+	var scratch big.Int
+	bi := d.borrowBigInt(&scratch)
+	if prec == 0 {
+		value, accuracy := bi.Float64()
 		return value, accuracy == big.Exact
 	}
-	rat := new(big.Rat).SetFrac(d.i, safeGetPrecisionMultiplier(d.prec))
+	rat := new(big.Rat).SetFrac(bi, safeGetPrecisionMultiplier(prec))
 	return rat.Float64()
 }
 
 // Float32 returns the nearest float32 value for d and whether it is exact.
 func (d Decimal) Float32() (float32, bool) {
-	d = initializeIfNeeded(d)
-	if d.i.Sign() == 0 {
+	if d.IsZero() {
 		return 0, true
 	}
-	if d.prec == 0 {
+	prec := d.Precision()
+	var scratch big.Int
+	bi := d.borrowBigInt(&scratch)
+	if prec == 0 {
 		// SetInt represents the integer exactly; Float32 rounds just once.
 		// Going through Float64 could lose which side of a Float32 midpoint it is on.
-		value, accuracy := new(big.Float).SetInt(d.i).Float32()
+		value, accuracy := new(big.Float).SetInt(bi).Float32()
 		return value, accuracy == big.Exact
 	}
-	rat := new(big.Rat).SetFrac(d.i, safeGetPrecisionMultiplier(d.prec))
+	rat := new(big.Rat).SetFrac(bi, safeGetPrecisionMultiplier(prec))
 	return rat.Float32()
 }
 
 // Int64 returns d as an int64 if it is an exact integer in range.
 func (d Decimal) Int64() (int64, bool) {
-	d = initializeIfNeeded(d)
-	if d.prec == 0 || d.i.Sign() == 0 {
-		if !d.i.IsInt64() {
+	if d.IsZero() {
+		return 0, true
+	}
+	prec := d.Precision()
+	if d.big == nil {
+		mag := u128{lo: d.lo, hi: d.hi}
+		neg := d.meta&flagBit != 0
+		if prec > 0 {
+			if prec > maxU128Pow10 {
+				return 0, false
+			}
+			q, r := u128Div128(mag, pow10u128[prec])
+			if !r.isZero() {
+				return 0, false
+			}
+			mag = q
+		}
+		if mag.hi != 0 {
 			return 0, false
 		}
-		return d.i.Int64(), true
+		if neg {
+			if mag.lo > 1<<63 {
+				return 0, false
+			}
+			return -int64(mag.lo), true
+		}
+		if mag.lo > stdmath.MaxInt64 {
+			return 0, false
+		}
+		return int64(mag.lo), true
 	}
-	if d.prec >= d.i.BitLen() {
+	if prec == 0 {
+		return 0, false
+	}
+	if prec >= d.big.BitLen() {
 		return 0, false
 	}
 	var intPart, fractionPart big.Int
-	intPart.QuoRem(d.i, safeGetPrecisionMultiplier(d.prec), &fractionPart)
+	intPart.QuoRem(d.big, safeGetPrecisionMultiplier(prec), &fractionPart)
 	if fractionPart.Sign() != 0 || !intPart.IsInt64() {
 		return 0, false
 	}
@@ -1135,21 +1710,38 @@ func (d Decimal) Int64() (int64, bool) {
 
 // Uint64 returns d as a uint64 if it is a non-negative exact integer in range.
 func (d Decimal) Uint64() (uint64, bool) {
-	d = initializeIfNeeded(d)
-	if d.i.Sign() < 0 {
+	if d.IsZero() {
+		return 0, true
+	}
+	if d.isNeg() {
 		return 0, false
 	}
-	if d.prec == 0 || d.i.Sign() == 0 {
-		if !d.i.IsUint64() {
+	prec := d.Precision()
+	if d.big == nil {
+		mag := u128{lo: d.lo, hi: d.hi}
+		if prec > 0 {
+			if prec > maxU128Pow10 {
+				return 0, false
+			}
+			q, r := u128Div128(mag, pow10u128[prec])
+			if !r.isZero() {
+				return 0, false
+			}
+			mag = q
+		}
+		if mag.hi != 0 {
 			return 0, false
 		}
-		return d.i.Uint64(), true
+		return mag.lo, true
 	}
-	if d.prec >= d.i.BitLen() {
+	if prec == 0 {
+		return 0, false
+	}
+	if prec >= d.big.BitLen() {
 		return 0, false
 	}
 	var intPart, fractionPart big.Int
-	intPart.QuoRem(d.i, safeGetPrecisionMultiplier(d.prec), &fractionPart)
+	intPart.QuoRem(d.big, safeGetPrecisionMultiplier(prec), &fractionPart)
 	if fractionPart.Sign() != 0 || !intPart.IsUint64() {
 		return 0, false
 	}
@@ -1158,13 +1750,15 @@ func (d Decimal) Uint64() (uint64, bool) {
 
 // BitLen returns the bit length of d's underlying integer representation.
 func (d Decimal) BitLen() int {
-	d = initializeIfNeeded(d)
-	return d.i.BitLen()
+	if d.big != nil {
+		return d.big.BitLen()
+	}
+	return u128{lo: d.lo, hi: d.hi}.bitLen()
 }
 
 // Precision returns the number of decimal places in d.
 func (d Decimal) Precision() int {
-	return d.prec
+	return int(d.meta & precMask)
 }
 
 // Max returns the larger of d and d2, returning d itself when their values are equal.
@@ -1186,18 +1780,17 @@ func (d Decimal) Min(d2 Decimal) Decimal {
 func rescalePair(d1, d2 Decimal) (rescaledD1, rescaledD2 Decimal, maxPrec int) {
 	d1 = initializeIfNeeded(d1)
 	d2 = initializeIfNeeded(d2)
-	maxPrec = max(d1.prec, d2.prec)
+	maxPrec = max(d1.Precision(), d2.Precision())
 	rescaledD1 = d1.RescaleDown(maxPrec)
 	rescaledD2 = d2.RescaleDown(maxPrec)
 	return
 }
 
 func initializeIfNeeded(value Decimal) Decimal {
-	if value.i == nil {
+	if value.IsNil() {
 		return Zero
-	} else {
-		return value
 	}
+	return value
 }
 
 func requireNonNegativePrecision(precision int) {
@@ -1241,10 +1834,10 @@ func countFactor(value *big.Int, factor int64) (count int, remainder *big.Int) {
 // with d, so mutating the underlying big.Int of either value will not affect
 // the other.
 func (d Decimal) Clone() Decimal {
-	if d.i == nil {
-		return Decimal{}
+	if d.big == nil {
+		return d
 	}
-	return Decimal{i: new(big.Int).Set(d.i), prec: d.prec}
+	return Decimal{big: new(big.Int).Set(d.big), meta: d.meta}
 }
 
 // Format implements fmt.Formatter, providing support for the common numeric
@@ -1333,7 +1926,8 @@ func (d Decimal) Format(f fmt.State, verb rune) {
 		}
 		core = formatG(dInit, prec, eVerb, f.Flag('#'))
 	case 'b':
-		core = dInit.i.Text(2) + "p-" + strconv.Itoa(dInit.prec)
+		var scratch big.Int
+		core = dInit.borrowBigInt(&scratch).Text(2) + "p-" + strconv.Itoa(dInit.Precision())
 	default:
 		fmt.Fprintf(f, "%%!%c(decimal.Decimal=%s)", verb, dInit.String())
 		return
@@ -1475,8 +2069,18 @@ func significandAndExp(abs Decimal) (digits string, exp int) {
 	}
 	// Work from the coefficient, never a fixed-point string: a tiny number
 	// may have a short significand but millions of leading fractional zeros.
-	digits = abs.i.Text(10)
-	exp = len(digits) - 1 - abs.prec
+	if abs.big == nil {
+		var buf [40]byte
+		b := appendU128Decimal(buf[:0], u128{lo: abs.lo, hi: abs.hi})
+		exp = len(b) - 1 - abs.Precision()
+		end := len(b)
+		for end > 0 && b[end-1] == '0' {
+			end--
+		}
+		return string(b[:end]), exp
+	}
+	digits = abs.big.Text(10)
+	exp = len(digits) - 1 - abs.Precision()
 	return strings.TrimRight(digits, "0"), exp
 }
 

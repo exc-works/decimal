@@ -14,7 +14,7 @@ func certifiedLog(d Decimal, prec, base int) (Decimal, error) {
 	if d.Sign() <= 0 {
 		return Decimal{}, fmt.Errorf("logarithm of non-positive value: %w", ErrInvalidLog)
 	}
-	if d.prec > maxParsedPrecision || prec > maxParsedPrecision {
+	if d.Precision() > maxParsedPrecision || prec > maxParsedPrecision {
 		return Decimal{}, fmt.Errorf("logarithm precision budget exceeded: %w", ErrNoConvergence)
 	}
 	r := d.BigRat()

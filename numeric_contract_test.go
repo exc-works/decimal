@@ -35,12 +35,12 @@ func TestMulWithPrecRationalOracle(t *testing.T) {
 					}
 				}()
 				got := a.MulWithPrec(b, target, mode)
-				if got.prec != target || got.i.Cmp(want) != 0 {
-					t.Fatalf("%d*10^-%d * %d*10^-%d at %d mode %d: coefficient %s, want %s", ac, as, bc, bs, target, mode, got.i, want)
+				if got.Precision() != target || got.BigInt().Cmp(want) != 0 {
+					t.Fatalf("%d*10^-%d * %d*10^-%d at %d mode %d: coefficient %s, want %s", ac, as, bc, bs, target, mode, got.BigInt(), want)
 				}
 			}()
 		}
-		if a.i.Int64() != ac || b.i.Int64() != bc || a.prec != as || b.prec != bs {
+		if a.BigInt().Int64() != ac || b.BigInt().Int64() != bc || a.Precision() != as || b.Precision() != bs {
 			t.Fatal("MulWithPrec mutated an operand")
 		}
 	}
@@ -57,7 +57,7 @@ func TestMulWithPrecRationalOracle(t *testing.T) {
 		{"0", "1.23", "0.0000", 4},
 	} {
 		got := MustFromString(tc.a).MulWithPrec(MustFromString(tc.b), tc.prec, RoundHalfEven)
-		if got.StringWithTrailingZeros() != tc.want || got.prec != tc.prec {
+		if got.StringWithTrailingZeros() != tc.want || got.Precision() != tc.prec {
 			t.Fatalf("%s * %s at %d: %s, want %s", tc.a, tc.b, tc.prec, got.StringWithTrailingZeros(), tc.want)
 		}
 	}
@@ -72,14 +72,14 @@ func TestMulWithPrecExtremeScales(t *testing.T) {
 					want = sign
 				}
 				got := NewWithPrec(sign, math.MaxInt).MulWithPrec(NewWithPrec(1, math.MaxInt), target, mode)
-				if got.prec != target || got.i.Cmp(big.NewInt(want)) != 0 {
-					t.Fatalf("sign %d target %d mode %d: coefficient %s, want %d", sign, target, mode, got.i, want)
+				if got.Precision() != target || got.BigInt().Cmp(big.NewInt(want)) != 0 {
+					t.Fatalf("sign %d target %d mode %d: coefficient %s, want %d", sign, target, mode, got.BigInt(), want)
 				}
 			}
 		}
 	}
 	got := NewWithPrec(0, math.MaxInt).MulWithPrec(NewWithPrec(1, math.MaxInt), 4, RoundUnnecessary)
-	if !got.IsZero() || got.prec != 4 {
+	if !got.IsZero() || got.Precision() != 4 {
 		t.Fatal("exact zero did not preserve requested scale")
 	}
 }
@@ -121,8 +121,8 @@ func TestContractEqualExtremaPreserveFirstOperand(t *testing.T) {
 	} {
 		a, b := pair[0], pair[1]
 		for _, got := range []Decimal{a.Max(b), a.Min(b), Max(a, b), Min(a, b)} {
-			if got.i != a.i || got.prec != a.prec {
-				t.Fatalf("equal extrema changed first operand: got scale=%d nil=%v, want scale=%d nil=%v", got.prec, got.IsNil(), a.prec, a.IsNil())
+			if got != a {
+				t.Fatalf("equal extrema changed first operand: got scale=%d nil=%v, want scale=%d nil=%v", got.Precision(), got.IsNil(), a.Precision(), a.IsNil())
 			}
 		}
 	}
@@ -151,10 +151,10 @@ func TestContractPowerHalfEvenRationalOracle(t *testing.T) {
 				want, _ := roundedRationalReference(exact, scale, RoundHalfEven)
 				input := NewWithPrec(coeff, scale)
 				got := input.Power(power)
-				if got.prec != scale || got.i.Cmp(want) != 0 {
-					t.Fatalf("coefficient=%d scale=%d power=%d: got coefficient %s scale %d, want coefficient %s scale %d", coeff, scale, power, got.i, got.prec, want, scale)
+				if got.Precision() != scale || got.BigInt().Cmp(want) != 0 {
+					t.Fatalf("coefficient=%d scale=%d power=%d: got coefficient %s scale %d, want coefficient %s scale %d", coeff, scale, power, got.BigInt(), got.Precision(), want, scale)
 				}
-				if input.i.Cmp(big.NewInt(coeff)) != 0 || input.prec != scale {
+				if input.BigInt().Cmp(big.NewInt(coeff)) != 0 || input.Precision() != scale {
 					t.Fatal("Power mutated its input")
 				}
 			}

@@ -18,9 +18,9 @@ type decimalState struct {
 }
 
 func captureDecimalState(d Decimal) decimalState {
-	s := decimalState{scale: d.prec, nilValue: d.IsNil()}
-	if d.i != nil {
-		s.coefficient = d.i.String()
+	s := decimalState{scale: d.Precision(), nilValue: d.IsNil()}
+	if !d.IsNil() {
+		s.coefficient = d.BigInt().String()
 	}
 	return s
 }
@@ -161,7 +161,7 @@ func TestContractJSONWhitespaceNull(t *testing.T) {
 			t.Fatalf("Decimal null changed state: %v", err)
 		}
 		n := NewNullDecimal(MustFromString("1.20"))
-		if err := n.UnmarshalJSON([]byte(input)); err != nil || n.Valid || !n.Decimal.IsNil() || n.Decimal.prec != 0 {
+		if err := n.UnmarshalJSON([]byte(input)); err != nil || n.Valid || !n.Decimal.IsNil() || n.Decimal.Precision() != 0 {
 			t.Fatalf("NullDecimal null did not clear state: %v", err)
 		}
 	}
@@ -204,17 +204,17 @@ func TestContractNullInputPolicies(t *testing.T) {
 			if err := tc.d(&d); err != nil {
 				t.Fatal(err)
 			}
-			if tc.keep && captureDecimalState(d) != before || !tc.keep && (!d.IsNil() || d.prec != 0) {
+			if tc.keep && captureDecimalState(d) != before || !tc.keep && (!d.IsNil() || d.Precision() != 0) {
 				t.Fatal("wrong Decimal null policy")
 			}
 			n := NewNullDecimal(MustFromString("1.20"))
-			if err := tc.n(&n); err != nil || n.Valid || !n.Decimal.IsNil() || n.Decimal.prec != 0 {
+			if err := tc.n(&n); err != nil || n.Valid || !n.Decimal.IsNil() || n.Decimal.Precision() != 0 {
 				t.Fatalf("wrong nullable null policy: %v", err)
 			}
 		})
 	}
 	d := MustFromString("1.20")
-	if err := d.UnmarshalBinary(nil); err != nil || d.IsNil() || !d.IsZero() || d.prec != 0 {
+	if err := d.UnmarshalBinary(nil); err != nil || d.IsNil() || !d.IsZero() || d.Precision() != 0 {
 		t.Fatalf("binary empty input must initialize zero: %v", err)
 	}
 	for _, decode := range []func(*NullDecimal) error{
@@ -222,7 +222,7 @@ func TestContractNullInputPolicies(t *testing.T) {
 		func(n *NullDecimal) error { return n.UnmarshalParam("") },
 	} {
 		n := NewNullDecimal(MustFromString("1.20"))
-		if err := decode(&n); err != nil || n.Valid || !n.Decimal.IsNil() || n.Decimal.prec != 0 {
+		if err := decode(&n); err != nil || n.Valid || !n.Decimal.IsNil() || n.Decimal.Precision() != 0 {
 			t.Fatalf("empty nullable text must clear: %v", err)
 		}
 	}

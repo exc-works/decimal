@@ -93,7 +93,7 @@ func TestMustSucceedCorpus(t *testing.T) {
 			if err != nil {
 				t.Fatalf("must-succeed case returned an error: %v", err)
 			}
-			if got.prec != tc.Prec || got.i == nil || captureDecimalState(input) != before {
+			if got.Precision() != tc.Prec || got.IsNil() || captureDecimalState(input) != before {
 				t.Fatal("wrong output scale, uninitialized result, or mutated input")
 			}
 			want, ok := new(big.Rat).SetString(tc.Want)
@@ -101,7 +101,7 @@ func TestMustSucceedCorpus(t *testing.T) {
 				t.Fatal("invalid reference text")
 			}
 			want.Mul(want, new(big.Rat).SetInt(new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(tc.Prec)), nil)))
-			if !want.IsInt() || got.i.Cmp(want.Num()) != 0 {
+			if !want.IsInt() || got.BigInt().Cmp(want.Num()) != 0 {
 				t.Fatalf("must-succeed coefficient differs from reference at scale %d", tc.Prec)
 			}
 			x, ok := new(big.Rat).SetString(tc.Input)
@@ -119,7 +119,7 @@ func TestMustSucceedCorpus(t *testing.T) {
 					t.Fatal("invalid logarithm case")
 				}
 				certified := independentlyRoundedTranscendental(t, tc.Op, x, tc.Prec)
-				if got.i.Cmp(certified) != 0 {
+				if got.BigInt().Cmp(certified) != 0 {
 					t.Fatalf("result/reference disagrees with independent certified interval at scale %d", tc.Prec)
 				}
 			}

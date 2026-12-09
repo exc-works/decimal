@@ -34,10 +34,11 @@ const ln2Literal = "0.6931471805599453094172321214581765680755001343602552541206
 // workingLogPrec selects the default output scale, max(input scale, 20).
 // Certified computations choose their internal working precision separately.
 func workingLogPrec(d Decimal) int {
-	if d.prec < defaultLogExpPrec {
+	prec := d.Precision()
+	if prec < defaultLogExpPrec {
 		return defaultLogExpPrec
 	}
-	return d.prec
+	return prec
 }
 
 // Log10 returns log10(d) rounded with RoundHalfEven at max(d.Precision(), 20).

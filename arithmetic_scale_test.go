@@ -75,7 +75,7 @@ func TestDirectArithmeticRationalOracle(t *testing.T) {
 				} else {
 					exact.Quo(ar, br)
 				}
-				prec := max(a.prec, b.prec)
+				prec := max(a.Precision(), b.Precision())
 				want, allowed := roundedRationalReference(exact, prec, mode)
 				func() {
 					defer func() {
@@ -94,8 +94,8 @@ func TestDirectArithmeticRationalOracle(t *testing.T) {
 					} else {
 						got = a.Quo(b, mode)
 					}
-					if allowed && (got.prec != prec || got.i.Cmp(want) != 0) {
-						t.Fatalf("a=%s b=%s multiply=%v mode=%d: got %s coefficient %s, want %s", a, b, multiply, mode, got, got.i, want)
+					if allowed && (got.Precision() != prec || got.BigInt().Cmp(want) != 0) {
+						t.Fatalf("a=%s b=%s multiply=%v mode=%d: got %s coefficient %s, want %s", a, b, multiply, mode, got, got.BigInt(), want)
 					}
 				}()
 			}
@@ -128,7 +128,7 @@ func TestTerminatingRationalFactorization(t *testing.T) {
 				r := new(big.Rat).SetFrac(big.NewInt(numerator), den)
 				before := new(big.Rat).Set(r)
 				d, err := NewFromBigRat(r)
-				if err != nil || d.prec != max(twos, fives) || d.BigRat().Cmp(r) != 0 || r.Cmp(before) != 0 {
+				if err != nil || d.Precision() != max(twos, fives) || d.BigRat().Cmp(r) != 0 || r.Cmp(before) != 0 {
 					t.Fatalf("factors %d/%d: conversion mismatch: %v", twos, fives, err)
 				}
 			}
@@ -142,18 +142,32 @@ func TestTerminatingRationalFactorization(t *testing.T) {
 func TestDirectArithmeticResultOwnership(t *testing.T) {
 	a, b := MustFromString("-1.250"), MustFromString("2.5")
 	for _, result := range []Decimal{a.Mul(b, RoundHalfEven), a.Quo(b, RoundHalfEven)} {
-		result.i.SetInt64(99)
+		if result.big != nil {
+			result.big.SetInt64(99)
+		}
 	}
 	if a.StringWithTrailingZeros() != "-1.250" || b.StringWithTrailingZeros() != "2.5" {
 		t.Fatal("mutated arithmetic input")
 	}
+	// Also verify big-fallback (>128-bit) result ownership.
+	bigA := MustFromString("-1234567890123456789012345678901234567890.250")
+	bigB := MustFromString("2.5")
+	for _, result := range []Decimal{bigA.Mul(bigB, RoundHalfEven), bigA.Quo(bigB, RoundHalfEven)} {
+		if result.big == nil {
+			t.Fatal("expected big-backed result for >128-bit value")
+		}
+		result.big.SetInt64(99)
+	}
+	if bigA.StringWithTrailingZeros() != "-1234567890123456789012345678901234567890.250" || bigB.StringWithTrailingZeros() != "2.5" {
+		t.Fatal("mutated big arithmetic input")
+	}
 }
 
 func TestDirectArithmeticExtremeScale(t *testing.T) {
-	if got := NewWithPrec(3, math.MaxInt).Mul(New(2), RoundUnnecessary); got.prec != math.MaxInt || got.i.Int64() != 6 {
+	if got := NewWithPrec(3, math.MaxInt).Mul(New(2), RoundUnnecessary); got.Precision() != math.MaxInt || got.BigInt().Int64() != 6 {
 		t.Fatal("multiplication unnecessarily added scales")
 	}
-	if got := Zero.QuoWithPrec(NewWithPrec(1, math.MaxInt), math.MaxInt, RoundUnnecessary); got.prec != math.MaxInt || !got.IsZero() {
+	if got := Zero.QuoWithPrec(NewWithPrec(1, math.MaxInt), math.MaxInt, RoundUnnecessary); got.Precision() != math.MaxInt || !got.IsZero() {
 		t.Fatal("zero quotient unnecessarily expanded its scale")
 	}
 	defer func() {
