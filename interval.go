@@ -88,7 +88,7 @@ func roundBounds(value fixedInterval, scale *big.Int, prec int) (Decimal, bool) 
 	lo := new(big.Int)
 	var rounding roundingWorkspace
 	ok := rounding.roundBoundsTo(lo, value, scale, multiplier)
-	return Decimal{i: lo, prec: prec}, ok
+	return makeFromOwnedBigInt(lo, prec), ok
 }
 
 // roundingWorkspace holds the temporary upper endpoint and remainder. The

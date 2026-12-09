@@ -94,10 +94,10 @@ func TestTranscendentalInputOwnership(t *testing.T) {
 		coefficient, precision := input.BigInt(), input.Precision()
 		for _, call := range []func(int) (Decimal, error){input.LnWithPrec, input.Log2WithPrec, input.Log10WithPrec, input.ExpWithPrec} {
 			result, err := call(30)
-			if err == nil {
-				result.i.SetInt64(991)
+			if err == nil && result.big != nil {
+				result.big.SetInt64(991)
 			}
-			if input.i.Cmp(coefficient) != 0 || input.prec != precision {
+			if input.BigInt().Cmp(coefficient) != 0 || input.Precision() != precision {
 				t.Fatalf("calculation or result mutation changed input %s", text)
 			}
 		}

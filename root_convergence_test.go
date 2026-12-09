@@ -24,7 +24,7 @@ func TestHighDegreeRootReferences(t *testing.T) {
 	}
 	for _, tc := range cases {
 		got, err := MustFromString(tc.Input).ApproxRootWithPrec(tc.Degree, tc.Prec)
-		if err != nil || got.prec != tc.Prec || !got.Equal(MustFromString(tc.Want)) {
+		if err != nil || got.Precision() != tc.Prec || !got.Equal(MustFromString(tc.Want)) {
 			t.Fatalf("root(%s,%d), precision %d: %s, %v; want %s", tc.Input, tc.Degree, tc.Prec, got, err, tc.Want)
 		}
 	}
@@ -63,7 +63,7 @@ func TestHighDegreeMidpointRounding(t *testing.T) {
 	for _, degree := range []int64{401, 500, 2000} {
 		for _, coefficient := range []int64{5, 15, 25} {
 			midpoint := NewWithPrec(coefficient, 1)
-			x := Decimal{i: new(big.Int).Exp(midpoint.i, big.NewInt(degree), nil), prec: int(degree)}
+			x := NewFromBigIntWithPrec(new(big.Int).Exp(midpoint.BigInt(), big.NewInt(degree), nil), int(degree))
 			got, err := x.ApproxRootWithPrec(degree, 0)
 			want := midpoint.Round()
 			if err != nil || !got.Equal(want) {

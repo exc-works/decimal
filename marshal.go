@@ -63,13 +63,12 @@ func (d Decimal) AppendTextWithTrailingZeros(b []byte) ([]byte, error) {
 
 // appendString writes the sign, integer digits and any fractional digits to dst.
 func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
-	d = initializeIfNeeded(d)
-
 	// Fast path for zero preserves explicit scale only when requested.
 	if d.IsZero() {
-		if !stripTrailingZeros && d.prec > 0 {
+		prec := d.Precision()
+		if !stripTrailingZeros && prec > 0 {
 			dst = append(dst, '0', '.')
-			for i := 0; i < d.prec; i++ {
+			for i := 0; i < prec; i++ {
 				dst = append(dst, '0')
 			}
 			return dst
@@ -77,16 +76,56 @@ func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
 		return append(dst, '0')
 	}
 
+	// Fast path for inline 128-bit values: format on the stack without big.Int.
+	if d.big == nil {
+		neg := d.meta&flagBit != 0
+		prec := d.Precision()
+		var digitsBuf [40]byte
+		digits := appendU128Decimal(digitsBuf[:0], u128{lo: d.lo, hi: d.hi})
+		if stripTrailingZeros && prec > 0 {
+			trim := 0
+			for trim < prec && digits[len(digits)-1-trim] == '0' {
+				trim++
+			}
+			if trim > 0 {
+				digits = digits[:len(digits)-trim]
+				prec -= trim
+			}
+		}
+		if neg {
+			dst = append(dst, '-')
+		}
+		if prec == 0 {
+			return append(dst, digits...)
+		}
+		inputSize := len(digits)
+		if inputSize <= prec {
+			dst = append(dst, '0', '.')
+			for i := 0; i < prec-inputSize; i++ {
+				dst = append(dst, '0')
+			}
+			return append(dst, digits...)
+		}
+		decPointPlace := inputSize - prec
+		dst = append(dst, digits[:decPointPlace]...)
+		dst = append(dst, '.')
+		return append(dst, digits[decPointPlace:]...)
+	}
+
 	if stripTrailingZeros {
 		d = d.StripTrailingZeros()
+		if d.big == nil {
+			return d.appendString(dst, false)
+		}
 	}
-	if d.prec == 0 {
-		return d.i.Append(dst, 10)
+	prec := d.Precision()
+	if prec == 0 {
+		return d.big.Append(dst, 10)
 	}
 
 	// Format the signed coefficient once. Wide values can outgrow the scratch slice.
-	var intBuf [48]byte
-	intStr := d.i.Append(intBuf[:0], 10)
+	var intBuf [64]byte
+	intStr := d.big.Append(intBuf[:0], 10)
 	isNeg := false
 	if len(intStr) > 0 && intStr[0] == '-' {
 		isNeg = true
@@ -98,16 +137,16 @@ func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
 		dst = append(dst, '-')
 	}
 
-	if inputSize <= d.prec {
+	if inputSize <= prec {
 		// pure fraction: "0." + leading zeros + magnitude
 		dst = append(dst, '0', '.')
-		for i := 0; i < d.prec-inputSize; i++ {
+		for i := 0; i < prec-inputSize; i++ {
 			dst = append(dst, '0')
 		}
 		dst = append(dst, intStr...)
 	} else {
 		// has integer part: split at decPointPlace
-		decPointPlace := inputSize - d.prec
+		decPointPlace := inputSize - prec
 		dst = append(dst, intStr[:decPointPlace]...)
 		dst = append(dst, '.')
 		dst = append(dst, intStr[decPointPlace:]...)
@@ -118,7 +157,7 @@ func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
 // MarshalJSON implements json.Marshaler.
 // It encodes a decimal as a JSON string and encodes an uninitialized value as null.
 func (d Decimal) MarshalJSON() ([]byte, error) {
-	if d.i == nil {
+	if d.IsNil() {
 		return []byte(`null`), nil
 	}
 	// 64 covers max ~62 digits + opening/closing quote; short enough to
@@ -207,18 +246,48 @@ func (d *Decimal) UnmarshalParam(param string) error {
 // The binary layout is 4 bytes of big-endian precision followed by big.Int Gob bytes.
 // It strips trailing zeros before encoding and returns nil for an uninitialized value.
 func (d Decimal) MarshalBinary() (data []byte, err error) {
-	if d.i == nil {
+	if d.IsNil() {
 		return nil, nil
 	}
 	d = d.StripTrailingZeros()
-	if d.prec > maxParsedPrecision {
-		return nil, fmt.Errorf("binary precision %d exceeds maximum %d: %w", d.prec, maxParsedPrecision, ErrInvalidPrecision)
+	prec := d.Precision()
+	if prec > maxParsedPrecision {
+		return nil, fmt.Errorf("binary precision %d exceeds maximum %d: %w", prec, maxParsedPrecision, ErrInvalidPrecision)
 	}
+
+	if d.big == nil {
+		// Emit exact math/big.Int GobEncode format:
+		// byte 0 = (gobVersion << 1) | signBit (gobVersion == 1),
+		// followed by minimal big-endian magnitude bytes (0 bytes for zero).
+		header := byte(1 << 1)
+		if (d.lo | d.hi) == 0 {
+			data = make([]byte, PrecisionFixedSize+1)
+			binary.BigEndian.PutUint32(data, uint32(prec))
+			data[PrecisionFixedSize] = header
+			return data, nil
+		}
+		if d.meta&flagBit != 0 {
+			header |= 1
+		}
+		var raw [16]byte
+		binary.BigEndian.PutUint64(raw[0:8], d.hi)
+		binary.BigEndian.PutUint64(raw[8:16], d.lo)
+		start := 0
+		for start < 16 && raw[start] == 0 {
+			start++
+		}
+		data = make([]byte, PrecisionFixedSize+1+(16-start))
+		binary.BigEndian.PutUint32(data, uint32(prec))
+		data[PrecisionFixedSize] = header
+		copy(data[PrecisionFixedSize+1:], raw[start:])
+		return data, nil
+	}
+
 	precBytes := make([]byte, PrecisionFixedSize)
-	binary.BigEndian.PutUint32(precBytes, uint32(d.prec))
+	binary.BigEndian.PutUint32(precBytes, uint32(prec))
 
 	var intBytes []byte
-	if intBytes, err = d.i.GobEncode(); err != nil {
+	if intBytes, err = d.big.GobEncode(); err != nil {
 		return nil, err
 	}
 
@@ -232,7 +301,7 @@ func (d Decimal) MarshalBinary() (data []byte, err error) {
 // or carries a precision that exceeds maxParsedPrecision.
 func (d *Decimal) UnmarshalBinary(data []byte) error {
 	if len(data) == 0 {
-		*d = New(0)
+		*d = Zero
 		return nil
 	}
 
@@ -249,12 +318,24 @@ func (d *Decimal) UnmarshalBinary(data []byte) error {
 			encodedPrecision, maxParsedPrecision, ErrUnmarshal)
 	}
 	prec := int(encodedPrecision)
+	gobBytes := data[PrecisionFixedSize:]
+	if len(gobBytes) >= 1 && len(gobBytes) <= 17 && (gobBytes[0]>>1) == 1 {
+		neg := (gobBytes[0] & 1) != 0
+		magBytes := gobBytes[1:]
+		var raw [16]byte
+		copy(raw[16-len(magBytes):], magBytes)
+		hi := binary.BigEndian.Uint64(raw[0:8])
+		lo := binary.BigEndian.Uint64(raw[8:16])
+		*d = makeInline(lo, hi, neg, prec)
+		return nil
+	}
+
 	// Decode into a temporary so malformed input leaves the old value intact.
 	coeff := new(big.Int)
-	if err := coeff.GobDecode(data[PrecisionFixedSize:]); err != nil {
+	if err := coeff.GobDecode(gobBytes); err != nil {
 		return fmt.Errorf("error decoding binary coefficient: %w: %w", err, ErrUnmarshal)
 	}
-	*d = Decimal{i: coeff, prec: prec}
+	*d = makeFromOwnedBigInt(coeff, prec)
 	return nil
 }
 
@@ -269,8 +350,7 @@ func (d Decimal) Value() (driver.Value, error) {
 // Nil input resets d to its uninitialized state.
 func (d *Decimal) Scan(value any) error {
 	if value == nil {
-		d.i = nil
-		d.prec = 0
+		*d = Decimal{}
 		return nil
 	}
 	// first try to see if the data is stored in database as a Numeric datatype

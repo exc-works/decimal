@@ -21,8 +21,8 @@ func TestDecimalAppendText(t *testing.T) {
 		wantStripped     string // == String() output
 		wantWithTrailing string // == StringWithTrailingZeros() output
 	}{
-		{name: "zero-explicit-prec", input: Decimal{i: big.NewInt(0), prec: 3}, wantStripped: "0", wantWithTrailing: "0.000"},
-		{name: "zero-prec0", input: Decimal{i: big.NewInt(0), prec: 0}, wantStripped: "0", wantWithTrailing: "0"},
+		{name: "zero-explicit-prec", input: NewWithPrec(0, 3), wantStripped: "0", wantWithTrailing: "0.000"},
+		{name: "zero-prec0", input: NewWithPrec(0, 0), wantStripped: "0", wantWithTrailing: "0"},
 		{name: "int", input: MustFromString("123456789"), wantStripped: "123456789", wantWithTrailing: "123456789"},
 		{name: "same-prec", input: MustFromString("12345.6789"), wantStripped: "12345.6789", wantWithTrailing: "12345.6789"},
 		{name: "leading-zero-fraction", input: MustFromString("0.00000000123456789"), wantStripped: "0.00000000123456789", wantWithTrailing: "0.00000000123456789"},

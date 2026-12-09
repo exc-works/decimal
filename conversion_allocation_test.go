@@ -28,10 +28,12 @@ func TestRationalConstructionRoundingAndOwnership(t *testing.T) {
 					}
 				}()
 				got, err := NewFromBigRatWithPrec(r, prec, mode)
-				if err != nil || got.prec != prec || got.i.Cmp(want) != 0 {
+				if err != nil || got.Precision() != prec || got.BigInt().Cmp(want) != 0 {
 					t.Fatalf("r=%s prec=%d mode=%v got=%v err=%v want=%v", r, prec, mode, got, err, want)
 				}
-				got.i.SetInt64(42)
+				if got.big != nil {
+					got.big.SetInt64(42)
+				}
 			}()
 			if r.RatString() != before {
 				t.Fatal("conversion or result mutation changed rational input")
@@ -44,8 +46,8 @@ func TestRationalConstructionRoundingAndOwnership(t *testing.T) {
 		if err != nil || got.BigRat().Cmp(r) != 0 {
 			t.Fatalf("exact conversion: %v %v", got, err)
 		}
-		if r.Sign() != 0 { // Zero may share the immutable global zero.
-			got.i.SetInt64(42)
+		if r.Sign() != 0 && got.big != nil { // Inline values are value types; big values must not alias rational.
+			got.big.SetInt64(42)
 		}
 		if r.RatString() != before {
 			t.Fatal("exact result aliases rational")
@@ -106,7 +108,7 @@ func TestZeroConversionsExtremeScale(t *testing.T) {
 		t.Fatal("zero Float64")
 	}
 	got, err := NewFromBigRatWithPrec(new(big.Rat), math.MaxInt, RoundUnnecessary)
-	if err != nil || got.prec != math.MaxInt || !got.IsZero() {
+	if err != nil || got.Precision() != math.MaxInt || !got.IsZero() {
 		t.Fatal("zero rational conversion lost scale")
 	}
 }

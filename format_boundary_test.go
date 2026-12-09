@@ -72,7 +72,7 @@ func TestStripTrailingZerosExtremeScale(t *testing.T) {
 			got := d.StripTrailingZeros()
 			removed := min(2, scale)
 			want := new(big.Int).Quo(coefficient, safeGetPrecisionMultiplier(removed))
-			if got.prec != scale-removed || got.i.Cmp(want) != 0 || d.i.Cmp(coefficient) != 0 {
+			if got.Precision() != scale-removed || got.BigInt().Cmp(want) != 0 || d.BigInt().Cmp(coefficient) != 0 {
 				t.Fatalf("incorrect normalization at scale %d", scale)
 			}
 		}

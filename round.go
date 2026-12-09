@@ -4,23 +4,22 @@ import (
 	"math/big"
 )
 
-// round rounds d.i/10^d.prec to an integer coefficient. Here d.prec is the
-// number of discarded places; callers replace the result's scale afterward.
-// The input is read-only and the returned coefficient is independently owned.
-func (d Decimal) round(mode RoundingMode) Decimal {
+// roundBigInt rounds v / 10^discard to an integer coefficient.
+// v is read-only and the returned coefficient is independently owned.
+func roundBigInt(v *big.Int, discard int, mode RoundingMode) *big.Int {
 	validateRoundingMode(mode)
-	divisor := safeGetPrecisionMultiplier(d.prec)
+	divisor := safeGetPrecisionMultiplier(discard)
 	coefficient := new(big.Int)
 	if mode == RoundDown {
-		coefficient.Quo(d.i, divisor)
+		coefficient.Quo(v, divisor)
 	} else {
 		var remainder big.Int
-		coefficient.QuoRem(d.i, divisor, &remainder)
+		coefficient.QuoRem(v, divisor, &remainder)
 		if remainder.Sign() != 0 {
 			applyDivisionRounding(coefficient, &remainder, divisor, mode)
 		}
 	}
-	return Decimal{i: coefficient, prec: d.prec}
+	return coefficient
 }
 
 // validateRoundingMode panics when mode is not one of the documented constants.

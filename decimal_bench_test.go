@@ -276,7 +276,7 @@ func BenchmarkDecimal_QuoWithPrec(b *testing.B) {
 }
 
 func convertToString(d Decimal) {
-	if d.prec == 0 {
+	if d.Precision() == 0 {
 		return
 	}
 	intPart, fractionPart := d.Remainder()
@@ -295,34 +295,29 @@ func convertToString(d Decimal) {
 	if d.IsNegative() {
 		intPart = intPart.Neg(intPart)
 	}
-	d = Decimal{
-		i:    intPart,
-		prec: len(fractionPartStr),
-	}
+	_ = makeFromOwnedBigInt(intPart, len(fractionPartStr))
 }
 
 func numberDiv(d Decimal) {
-	if d.prec == 0 {
+	prec := d.Precision()
+	if prec == 0 {
 		return
 	}
 
 	// Create a copy of the internal big.Int to avoid modifying the original.
-	value := new(big.Int).Set(d.i)
+	value := d.BigInt()
 
 	// Remove trailing zeros.
 	mod := new(big.Int) // Safe to reuse mod (mod always 0).
-	for d.prec > 0 {
+	for prec > 0 {
 		value.DivMod(value, tenInt, mod)
 		if mod.Cmp(zeroInt) != 0 {
 			value = value.Mul(value, tenInt)
 			value = value.Add(value, mod) // Restore the last non-zero digit.
 			break
 		}
-		d.prec--
+		prec--
 	}
 
-	d = Decimal{
-		i:    value,
-		prec: d.prec,
-	}
+	_ = makeFromOwnedBigInt(value, prec)
 }

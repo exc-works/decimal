@@ -60,11 +60,11 @@ func TestSignificantFiguresIndependentRounding(t *testing.T) {
 		for _, sign := range []string{"", "-"} {
 			d := MustFromString(sign + text)
 			for _, figures := range []int{1, 3, 6, 12} {
-				digits := len(strings.TrimPrefix(d.i.String(), "-"))
-				target := figures - (digits - d.prec)
+				digits := len(strings.TrimPrefix(d.BigInt().String(), "-"))
+				target := figures - (digits - d.Precision())
 				for _, mode := range []RoundingMode{RoundDown, RoundUp, RoundCeiling, RoundHalfUp, RoundHalfDown, RoundHalfEven, RoundUnnecessary} {
 					r := d.BigRat()
-					prec := min(d.prec, max(0, target))
+					prec := min(d.Precision(), max(0, target))
 					unit := big.NewInt(1)
 					if target < 0 {
 						unit.Exp(big.NewInt(10), big.NewInt(int64(-target)), nil)
@@ -98,7 +98,7 @@ func checkRoundedResult(t *testing.T, input Decimal, prec int, want *big.Int, al
 		}
 	}()
 	got := call()
-	if !allowed || got.prec != prec || got.i.Cmp(want) != 0 {
-		t.Fatalf("input=%v got=%v scale=%d want coefficient=%v scale=%d", input, got, got.prec, want, prec)
+	if !allowed || got.Precision() != prec || got.BigInt().Cmp(want) != 0 {
+		t.Fatalf("input=%v got=%v scale=%d want coefficient=%v scale=%d", input, got, got.Precision(), want, prec)
 	}
 }

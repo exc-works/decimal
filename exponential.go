@@ -11,7 +11,7 @@ import (
 func certifiedExp(d Decimal, prec int) (Decimal, error) {
 	requireNonNegativePrecision(prec)
 	d = initializeIfNeeded(d)
-	if prec > maxParsedPrecision || d.prec > maxParsedPrecision {
+	if prec > maxParsedPrecision || d.Precision() > maxParsedPrecision {
 		return Decimal{}, fmt.Errorf("exponential precision budget exceeded: %w", ErrNoConvergence)
 	}
 	if d.IsZero() {

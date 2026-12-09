@@ -9,7 +9,7 @@ import (
 // It encodes the decimal as character data using the canonical string form.
 // An uninitialized Decimal is encoded as an empty element.
 func (d Decimal) MarshalXML(e *xml.Encoder, start xml.StartElement) error {
-	if d.i == nil {
+	if d.IsNil() {
 		return e.EncodeElement("", start)
 	}
 	return e.EncodeElement(d.String(), start)
@@ -42,7 +42,7 @@ func (d *Decimal) UnmarshalXML(dec *xml.Decoder, start xml.StartElement) error {
 // MarshalXMLAttr implements xml.MarshalerAttr.
 // An uninitialized Decimal yields an attribute with an empty value.
 func (d Decimal) MarshalXMLAttr(name xml.Name) (xml.Attr, error) {
-	if d.i == nil {
+	if d.IsNil() {
 		return xml.Attr{Name: name, Value: ""}, nil
 	}
 	return xml.Attr{Name: name, Value: d.String()}, nil

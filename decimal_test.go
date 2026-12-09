@@ -329,7 +329,7 @@ func TestNewFromBigRatWithPrecMatchesRescale(t *testing.T) {
 
 	for _, input := range inputs {
 		exact := mustDecimal(t, input)
-		rat := new(big.Rat).SetFrac(new(big.Int).Set(exact.i), safeGetPrecisionMultiplier(exact.prec))
+		rat := new(big.Rat).SetFrac(exact.BigInt(), safeGetPrecisionMultiplier(exact.Precision()))
 
 		for _, prec := range targetPrecs {
 			for _, mode := range modes {
