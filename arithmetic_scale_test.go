@@ -152,7 +152,10 @@ func TestDirectArithmeticResultOwnership(t *testing.T) {
 	// Also verify big-fallback (>128-bit) result ownership.
 	bigA := MustFromString("-1234567890123456789012345678901234567890.250")
 	bigB := MustFromString("2.5")
-	for _, result := range []Decimal{bigA.Mul(bigB, RoundHalfEven), bigA.Quo(bigB, RoundHalfEven)} {
+	for _, result := range []Decimal{
+		bigA.Add(bigB), bigB.Sub(bigA), bigA.MulExact(bigB),
+		bigA.Mul(bigB, RoundHalfEven), bigA.Quo(bigB, RoundHalfEven),
+	} {
 		if result.big == nil {
 			t.Fatal("expected big-backed result for >128-bit value")
 		}
