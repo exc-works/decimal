@@ -15,7 +15,7 @@ measured time for the 12-place division case at 6.65 ns/op.
 
 | Library | Version |
 | --- | --- |
-| exc-works/decimal | Parser and large-coefficient arithmetic optimizations on v0.9.0 base `6dc206d` |
+| exc-works/decimal | [`fb93b54`](https://github.com/exc-works/decimal/commit/fb93b5449afc836f976b1246ec8e8c21f56a8fbb), with parser and large-coefficient arithmetic optimizations |
 | shopspring/decimal | [v1.6.0](https://pkg.go.dev/github.com/shopspring/decimal@v1.6.0) |
 | cockroachdb/apd | [v3.2.3](https://pkg.go.dev/github.com/cockroachdb/apd/v3@v3.2.3) |
 | govalues/decimal | [v0.1.36](https://pkg.go.dev/github.com/govalues/decimal@v0.1.36) |
@@ -54,6 +54,11 @@ GOWORK=off go test -mod=readonly -run '^$' -bench '^BenchmarkCompare(Division)?$
 - The two larger workloads exceed govalues' 19 significant digits. The big
   coefficient has 24 fractional digits and exceeds udecimal's 19-place scale
   limit. The relevant tables include the libraries that support those inputs.
+- The big-coefficient workload pairs a 64-digit coefficient with an inline
+  coefficient of magnitude 3125. An inline magnitude above `MaxInt64` uses a
+  temporary `big.Int` when it enters the big arithmetic path. For mixed-scale
+  addition and subtraction, the aligned buffer can grow if the result needs
+  more words. Operand widths and scale differences affect allocation counts.
 - Repeating division returns `0.571428571429` at 12 decimal places. The quotient
   is between 0.1 and 1, so apd's 12 significant digits give the requested scale.
   shopspring uses `DivRound`, which rounds ties away from zero. This quotient

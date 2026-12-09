@@ -740,8 +740,7 @@ func (d Decimal) Mul(d2 Decimal, roundingMode RoundingMode) Decimal {
 		}
 	}
 
-	var s1, s2 big.Int
-	product := new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
+	product := multiplyCoefficients(d, d2)
 	if discard > 0 && product.Sign() != 0 {
 		var remainder big.Int
 		divisor := safeGetPrecisionMultiplier(discard)
@@ -802,8 +801,7 @@ func (d Decimal) MulWithPrec(d2 Decimal, prec int, roundingMode RoundingMode) De
 		}
 	}
 
-	var s1, s2 big.Int
-	product := new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
+	product := multiplyCoefficients(d, d2)
 	if scale < uint(prec) {
 		product.Mul(product, safeGetPrecisionMultiplier(int(uint(prec)-scale)))
 	} else if scale > uint(prec) {
@@ -849,10 +847,11 @@ func (d Decimal) MulExact(d2 Decimal) Decimal {
 			return makeInline(prod.lo, prod.hi, neg, targetPrec)
 		}
 	}
-	return mulExactBig(d, d2, targetPrec)
+	// Both operands are nonzero, and either a coefficient or the product exceeds uint128.
+	return Decimal{big: multiplyCoefficients(d, d2), meta: uint64(targetPrec)}
 }
 
-func mulExactBig(d, d2 Decimal, prec int) Decimal {
+func multiplyCoefficients(d, d2 Decimal) *big.Int {
 	product := new(big.Int)
 	switch {
 	case d.big != nil:
@@ -863,8 +862,7 @@ func mulExactBig(d, d2 Decimal, prec int) Decimal {
 		var s1, s2 big.Int
 		product.Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
 	}
-	// Both operands are nonzero, and either a coefficient or the product exceeds uint128.
-	return Decimal{big: product, meta: uint64(prec)}
+	return product
 }
 
 // QuoWithPrec returns d / d2 rounded to prec decimal places using roundingMode.
