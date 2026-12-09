@@ -558,13 +558,13 @@ integration suites. Passing samples is evidence, not a proof for every input.
 - Changelog format: <https://keepachangelog.com/>
 - changelog file: [`CHANGELOG.md`](CHANGELOG.md)
 - GitHub release trigger: tags matching `v*.*.*`
-- [v0.8.1 release notes (12 languages)](docs/releases/v0.8.1.md#languages)
+- [v0.9.0 release notes (12 languages)](docs/releases/v0.9.0.md#languages)
 - [Maintainer release procedure](docs/releasing.md)
 
-Install v0.8.1 with the following command.
+Install v0.9.0 with the following command.
 
 ```bash
-go get github.com/exc-works/decimal@v0.8.1
+go get github.com/exc-works/decimal@v0.9.0
 ```
 
 ### BSON support (optional)
