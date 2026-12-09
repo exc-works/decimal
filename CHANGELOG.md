@@ -7,14 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-09
+
 ### Changed
 
 - Implemented Small Value Optimization (SVO) for `Decimal` using a 32-byte
-  immutable layout with an inline unsigned 128-bit coefficient (up to ~3.4e38,
-  38 decimal digits) and transparent fallback to `*big.Int` beyond 128 bits,
-  with automatic normalization back to inline representation whenever results
-  fit within 128 bits.
-- Added zero-allocation stack fast paths (128-bit and intermediate 256-bit
+  immutable layout on 64-bit platforms. The magnitude of the unscaled
+  coefficient is stored inline up to `2^128 - 1`. Larger coefficients use
+  `*big.Int`, and results that fit again return to the inline representation.
+- Added fast paths (128-bit and intermediate 256-bit
   arithmetic via `math/bits` and precomputed powers of 10) for core
   constructors (`New`, `NewFromInt`, `NewFromInt64`, `NewFromUint64`,
   `NewWithPrec`, `NewWithAppendPrec`, `NewFromUintWithAppendPrec`,
@@ -27,7 +28,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
   `Shift`, `StripTrailingZeros`, `SignificantFigures`), and text/binary codecs
   (`AppendText`, `AppendTextWithTrailingZeros`, `String`,
   `StringWithTrailingZeros`, `MarshalJSON`, `MarshalBinary`, `UnmarshalBinary`),
-  preserving 100% API, precision, rounding, and byte-level encoding compatibility.
+  preserving the public method signatures, numerical contract, and wire formats.
+  Allocation tests cover representative inline inputs. Methods that return a
+  string or a new byte slice may still allocate for the output.
+- Go's `==` and `map[Decimal]` keys use Go equality and can behave differently
+  with the new representation. For example, two independently constructed
+  `New(1)` values now compare equal with `==`. Use `Equal` or `Cmp` to
+  compare numerical values.
 
 ### Added
 
@@ -359,7 +366,8 @@ The [release notes](docs/releases/v0.8.0.md#languages) cover all 12 guide langua
 - JSON/YAML/Text/Binary/SQL serialization support.
 - Extensive unit tests, examples, and benchmarks.
 
-[Unreleased]: https://github.com/exc-works/decimal/compare/v0.8.1...HEAD
+[Unreleased]: https://github.com/exc-works/decimal/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/exc-works/decimal/releases/tag/v0.9.0
 [0.8.1]: https://github.com/exc-works/decimal/releases/tag/v0.8.1
 [0.8.0]: https://github.com/exc-works/decimal/releases/tag/v0.8.0
 [0.7.0]: https://github.com/exc-works/decimal/releases/tag/v0.7.0

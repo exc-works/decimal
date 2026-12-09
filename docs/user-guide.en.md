@@ -1,6 +1,6 @@
 # User Guide (English)
 
-[Numerical contract](numeric-contract.md) · [v0.8.0 upgrade guide](numeric-contract-migration.md) · [Release notes](releases/v0.8.1.md)
+[Numerical contract](numeric-contract.md) · [v0.8.0 upgrade guide](numeric-contract-migration.md) · [Release notes](releases/v0.9.0.md)
 
 This guide shows practical usage patterns for `github.com/exc-works/decimal`.
 
