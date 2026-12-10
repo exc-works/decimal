@@ -26,37 +26,67 @@ func checkRationalRounding(t *testing.T, exact *big.Rat, prec int, mode Rounding
 	if failure != nil || got.IsNil() || got.Precision() != prec || got.BigInt().Cmp(want) != 0 {
 		t.Fatalf("wrong rounding at scale %d in mode %d (panic=%v)", prec, mode, failure)
 	}
+	assertDecimalInvariant(t, got)
 }
 
 func FuzzArithmeticCorrectRounding(f *testing.F) {
+	// Byte zero supplies the sign. The remaining bytes supply the magnitude.
+	encode := func(n *big.Int) []byte {
+		sign := byte(0)
+		if n.Sign() < 0 {
+			sign = 1
+		}
+		return append([]byte{sign}, n.Bytes()...)
+	}
 	for _, pair := range [][2]int64{{123, 234}, {12451, 1}, {-12451, 1}, {0, 3}, {math.MinInt64, math.MaxInt64}} {
 		for mode := uint8(0); mode < 7; mode++ {
-			f.Add(pair[0], pair[1], uint8(2), uint8(2), uint8(3), mode)
+			f.Add(encode(big.NewInt(pair[0])), encode(big.NewInt(pair[1])), uint8(2), uint8(2), uint8(3), mode)
 		}
 	}
-	f.Fuzz(func(t *testing.T, ac, bc int64, sa, sb, target, index uint8) {
-		as, bs, prec := int(sa%13), int(sb%13), int(target%13)
+	boundary := new(big.Int).Lsh(big.NewInt(1), 128)
+	maxInline := new(big.Int).Sub(boundary, big.NewInt(1))
+	f.Add(encode(maxInline), encode(boundary), uint8(38), uint8(39), uint8(40), uint8(5))
+	f.Add(encode(new(big.Int).Neg(boundary)), encode(new(big.Int).Lsh(boundary, 128)), uint8(129), uint8(200), uint8(4), uint8(3))
+	f.Add(encode(maxInline), encode(maxInline), uint8(78), uint8(79), uint8(200), uint8(6))
+
+	f.Fuzz(func(t *testing.T, ac, bc []byte, sa, sb, target, index uint8) {
+		if len(ac) > 65 || len(bc) > 65 {
+			t.Skip()
+		}
+		decode := func(raw []byte) *big.Int {
+			if len(raw) == 0 {
+				return new(big.Int)
+			}
+			n := new(big.Int).SetBytes(raw[1:])
+			if raw[0]&1 != 0 {
+				n.Neg(n)
+			}
+			return n
+		}
+
+		as, bs, prec := int(sa), int(sb), int(target)
 		modes := [...]RoundingMode{RoundDown, RoundUp, RoundCeiling, RoundHalfUp, RoundHalfDown, RoundHalfEven, RoundUnnecessary}
 		mode := modes[int(index)%len(modes)]
-		power10 := func(p int) *big.Int { return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(p)), nil) }
-		ar := new(big.Rat).SetFrac(big.NewInt(ac), power10(as))
-		br := new(big.Rat).SetFrac(big.NewInt(bc), power10(bs))
-		a, b := NewWithPrec(ac, as), NewWithPrec(bc, bs)
-		beforeA, beforeB := captureDecimalState(a), captureDecimalState(b)
-		if a.Cmp(b) != ar.Cmp(br) {
+		ai, bi := decode(ac), decode(bc)
+		ar, br := refFromBigInt(ai, as), refFromBigInt(bi, bs)
+		a, b := NewFromBigIntWithPrec(ai, as), NewFromBigIntWithPrec(bi, bs)
+		assertReferenceState(t, "left operand", a, ar)
+		assertReferenceState(t, "right operand", b, br)
+		x, y := ar.rational(), br.rational()
+		if a.Cmp(b) != x.Cmp(y) {
 			t.Fatal("comparison disagrees with independent rationals")
 		}
-		checkRationalRounding(t, new(big.Rat).Mul(ar, br), prec, mode, func() Decimal {
-			return a.MulWithPrec(b, prec, mode)
-		})
-		if bc != 0 {
-			checkRationalRounding(t, new(big.Rat).Quo(ar, br), prec, mode, func() Decimal {
-				return a.QuoWithPrec(b, prec, mode)
-			})
+		maxScale := max(as, bs)
+		product := new(big.Rat).Mul(x, y)
+		checkRationalRounding(t, product, prec, mode, func() Decimal { return a.MulWithPrec(b, prec, mode) })
+		checkRationalRounding(t, product, maxScale, mode, func() Decimal { return a.Mul(b, mode) })
+		if bi.Sign() != 0 {
+			quotient := new(big.Rat).Quo(x, y)
+			checkRationalRounding(t, quotient, prec, mode, func() Decimal { return a.QuoWithPrec(b, prec, mode) })
+			checkRationalRounding(t, quotient, maxScale, mode, func() Decimal { return a.Quo(b, mode) })
 		}
-		if captureDecimalState(a) != beforeA || captureDecimalState(b) != beforeB {
-			t.Fatal("arithmetic mutated an input")
-		}
+		assertReferenceState(t, "left operand after arithmetic", a, ar)
+		assertReferenceState(t, "right operand after arithmetic", b, br)
 	})
 }
 

@@ -142,9 +142,11 @@ func TestFormatWidthAndPrecision(t *testing.T) {
 		{"% .2f", " 12.36"},
 		{"%+10.2f", "    +12.36"},
 		{"%+010.2f", "+000012.36"},
+		{"%010s", "    12.355"},
 	}
 	for _, tc := range tests {
 		got := fmt.Sprintf(tc.format, d)
+		assertReferenceState(t, "padded format input", d, refNew(12355, 3))
 		if got != tc.want {
 			t.Errorf("Sprintf(%q, 12.355) = %q, want %q", tc.format, got, tc.want)
 		}
@@ -251,6 +253,9 @@ func TestFormatWithSeparators(t *testing.T) {
 		decimal   rune
 		want      string
 	}{
+		{"100000", ',', '.', "100,000"},
+		{"123456.78", ',', '.', "123,456.78"},
+		{"123456.7800", ',', 0, "123,456.7800"},
 		{"12345.678", ',', '.', "12,345.678"},
 		{"1000000", ' ', '.', "1 000 000"},
 		{"-9876.54", ',', '.', "-9,876.54"},
@@ -266,6 +271,7 @@ func TestFormatWithSeparators(t *testing.T) {
 		t.Run(tc.value, func(t *testing.T) {
 			d := MustFromString(tc.value)
 			got := d.FormatWithSeparators(tc.thousands, tc.decimal)
+			assertReferenceState(t, "separator format input", d, mustReferenceDecimal(t, tc.value))
 			if got != tc.want {
 				t.Errorf("FormatWithSeparators(%q, %q, %q) = %q, want %q",
 					tc.value, tc.thousands, tc.decimal, got, tc.want)

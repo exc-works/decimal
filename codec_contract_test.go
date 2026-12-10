@@ -1,12 +1,15 @@
 package decimal
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"math"
+	"math/big"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -239,4 +242,131 @@ func TestContractBinaryRejectsUnsignedScale(t *testing.T) {
 	if err := d.UnmarshalBinary(data); !errors.Is(err, ErrUnmarshal) || captureDecimalState(d) != before {
 		t.Fatalf("oversized unsigned scale must fail without changing state: %v", err)
 	}
+}
+
+func FuzzUnmarshalJSON(f *testing.F) {
+	for _, seed := range []string{
+		"", "null", " \t null\r\n", "true", "[]", "{}", "0123", "1e", "1e200000",
+		"12.300", "-0.000", "1e-131072", "1234567890123456789012345678901234567890.0010",
+		`""`, `"bad"`, `"1.200"`, `"\u0031.0"`, `"\x31"`, `"1"` + "2",
+	} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1024 {
+			t.Skip()
+		}
+		const initial = "-1234567890123456789012345678901234567890.0120"
+		initialRef := mustReferenceDecimal(t, initial)
+		d := MustFromString(initial)
+		unchanged := bytes.Clone(data)
+
+		// UseNumber supplies the original digits rather than coercing to float64.
+		decoder := json.NewDecoder(bytes.NewReader(data))
+		decoder.UseNumber()
+		var decoded any
+		valid := json.Valid(data) && decoder.Decode(&decoded) == nil
+		want, parseErr := refDecimal{}, ErrInvalidFormat
+		if valid {
+			switch value := decoded.(type) {
+			case string:
+				want, parseErr = refNewFromString(value)
+			case json.Number:
+				want, parseErr = refNewFromString(value.String())
+			case nil:
+				want, parseErr = initialRef, nil
+			}
+		}
+		err := d.UnmarshalJSON(data)
+		if !bytes.Equal(data, unchanged) {
+			t.Fatal("JSON decoder changed the input bytes")
+		}
+		if parseErr != nil {
+			if !errors.Is(err, ErrUnmarshal) {
+				t.Fatalf("invalid JSON decimal: expected ErrUnmarshal, got %v", err)
+			}
+			assertReferenceState(t, "failed JSON decode", d, initialRef)
+			return
+		}
+		if err != nil {
+			t.Fatalf("valid JSON decimal: %v", err)
+		}
+		assertReferenceState(t, "JSON decimal", d, want)
+		encoded, err := d.MarshalJSON()
+		if err != nil || string(encoded) != strconv.Quote(want.String()) {
+			t.Fatalf("JSON encode did not emit the canonical value: %v", err)
+		}
+		var roundTrip Decimal
+		if err := roundTrip.UnmarshalJSON(encoded); err != nil {
+			t.Fatal(err)
+		}
+		assertReferenceState(t, "JSON round trip", roundTrip, want.StripTrailingZeros())
+		assertReferenceState(t, "JSON source", d, want)
+	})
+}
+
+func FuzzUnmarshalBinary(f *testing.F) {
+	for _, seed := range [][]byte{
+		nil, {0}, {0, 0, 0, 4}, {0, 0, 0, 1, 3}, {0, 0, 0, 1, 2, 25},
+		{0, 0, 0, 2, 3, 0, 120}, {0, 2, 0, 1, 2, 1},
+		{0xff, 0xff, 0xff, 0xff, 2, 1}, {0, 0, 0, 0, 0xff},
+	} {
+		f.Add(seed)
+	}
+	bigCoefficient := new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 136))
+	encoded, err := refFromBigInt(bigCoefficient, 40).MarshalBinary()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(encoded)
+
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) > 1024 {
+			t.Skip()
+		}
+		const initial = "1234567890123456789012345678901234567890.1500"
+		initialRef := mustReferenceDecimal(t, initial)
+		d := MustFromString(initial)
+		unchanged := bytes.Clone(data)
+		want, valid := refNew(0, 0), len(data) == 0
+		if len(data) >= 4 {
+			scale := binary.BigEndian.Uint32(data[:4])
+			coefficient := new(big.Int)
+			if scale <= 1<<17 && coefficient.GobDecode(data[4:]) == nil {
+				// big.Int Gob accepts a sign bit on a zero magnitude.
+				// Decimal canonicalizes both zero signs.
+				if coefficient.Sign() == 0 {
+					coefficient.SetInt64(0)
+				}
+				want, valid = refFromBigInt(coefficient, int(scale)), true
+			}
+		}
+
+		err := d.UnmarshalBinary(data)
+		if !bytes.Equal(data, unchanged) {
+			t.Fatal("binary decoder changed the input bytes")
+		}
+		if !valid {
+			if !errors.Is(err, ErrUnmarshal) {
+				t.Fatalf("invalid binary decimal: expected ErrUnmarshal, got %v", err)
+			}
+			assertReferenceState(t, "failed binary decode", d, initialRef)
+			return
+		}
+		if err != nil {
+			t.Fatalf("valid binary decimal: %v", err)
+		}
+		assertReferenceState(t, "binary decimal", d, want)
+		encoded, err := d.MarshalBinary()
+		expected, refErr := want.MarshalBinary()
+		if err != nil || refErr != nil || !bytes.Equal(encoded, expected) {
+			t.Fatalf("binary encoding differs from reference: production=%v, reference=%v", err, refErr)
+		}
+		var roundTrip Decimal
+		if err := roundTrip.UnmarshalBinary(encoded); err != nil {
+			t.Fatal(err)
+		}
+		assertReferenceState(t, "binary round trip", roundTrip, want.StripTrailingZeros())
+		assertReferenceState(t, "binary source", d, want)
+	})
 }

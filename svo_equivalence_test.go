@@ -12,9 +12,8 @@ import (
 	"testing"
 )
 
-// refDecimal is a standalone reference implementation mirroring the pre-SVO
-// *big.Int Decimal semantics verbatim. It is used by boundary matrix and fuzz
-// tests to verify strict numerical, precision, panic, and byte-level equivalence.
+// refDecimal models coefficient and scale with math/big. The boundary and
+// fuzz tests use it to verify numerical results, state, and wire formats.
 type refDecimal struct {
 	i    *big.Int
 	prec int
@@ -49,18 +48,63 @@ func (r refDecimal) Sign() int {
 	return r.i.Sign()
 }
 
-func (r refDecimal) Rescale(prec int, mode RoundingMode) refDecimal {
-	requireNonNegativePrecision(prec)
-	validateRoundingMode(mode)
+func refPowerOfTen(scale int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(scale)), nil)
+}
+
+func (r refDecimal) rational() *big.Rat {
 	r = refInit(r)
-	if r.prec == prec {
+	return new(big.Rat).SetFrac(r.i, refPowerOfTen(r.prec))
+}
+
+func (r refDecimal) Power(power int64) refDecimal {
+	r = refInit(r)
+	if r.IsZero() && power < 0 {
+		panic(ErrDivideByZero)
+	}
+	base := r.rational()
+	if power < 0 {
+		base.Inv(base)
+		power = -power
+	}
+	exponent := big.NewInt(power)
+	exact := new(big.Rat).SetFrac(new(big.Int).Exp(base.Num(), exponent, nil), new(big.Int).Exp(base.Denom(), exponent, nil))
+	return refRounded(exact, r.prec, RoundHalfEven)
+}
+
+func (r refDecimal) SignificantFigures(figures int, mode RoundingMode) refDecimal {
+	r = refInit(r)
+	digits := len(new(big.Int).Abs(r.i).String())
+	if r.IsZero() || figures >= digits {
 		return r
 	}
-	diff := r.prec - prec
-	if diff < 0 {
-		return refDecimal{i: new(big.Int).Mul(r.i, safeGetPrecisionMultiplier(-diff)), prec: prec}
+	target := r.prec - (digits - figures)
+	exact := r.rational()
+	if target < 0 {
+		exact.Quo(exact, new(big.Rat).SetInt(refPowerOfTen(-target)))
 	}
-	return refDecimal{i: roundBigInt(r.i, diff, mode), prec: prec}
+	rounded := refRounded(exact, max(0, target), mode)
+	if target < 0 {
+		rounded.i.Mul(rounded.i, refPowerOfTen(-target))
+	}
+	return rounded
+}
+
+func refRounded(exact *big.Rat, scale int, mode RoundingMode) refDecimal {
+	coefficient, allowed := roundedRationalReference(exact, scale, mode)
+	if !allowed {
+		panic(ErrRoundUnnecessary)
+	}
+	return refDecimal{i: coefficient, prec: scale}
+}
+
+func (r refDecimal) Rescale(prec int, mode RoundingMode) refDecimal {
+	r = refInit(r)
+	if prec >= r.prec {
+		coefficient := new(big.Int).Mul(r.i, refPowerOfTen(prec-r.prec))
+		return refDecimal{i: coefficient, prec: prec}
+	}
+	return refRounded(r.rational(), prec, mode)
 }
 
 func refRescalePair(a, b refDecimal) (refDecimal, refDecimal, int) {
@@ -113,79 +157,18 @@ func (r refDecimal) MulExact(o refDecimal) refDecimal {
 }
 
 func (r refDecimal) Mul(o refDecimal, mode RoundingMode) refDecimal {
-	validateRoundingMode(mode)
-	r = refInit(r)
-	o = refInit(o)
-	prod := new(big.Int).Mul(r.i, o.i)
-	discard := min(r.prec, o.prec)
-	if discard > 0 && prod.Sign() != 0 {
-		var rem big.Int
-		div := safeGetPrecisionMultiplier(discard)
-		prod.QuoRem(prod, div, &rem)
-		if rem.Sign() != 0 {
-			applyDivisionRounding(prod, &rem, div, mode)
-		}
-	}
-	return refDecimal{i: prod, prec: max(r.prec, o.prec)}
+	return r.MulWithPrec(o, max(r.prec, o.prec), mode)
 }
 
 func (r refDecimal) MulWithPrec(o refDecimal, prec int, mode RoundingMode) refDecimal {
-	requireNonNegativePrecision(prec)
-	validateRoundingMode(mode)
-	r = refInit(r)
-	o = refInit(o)
-	prod := new(big.Int).Mul(r.i, o.i)
-	if prod.Sign() == 0 {
-		return refDecimal{i: prod, prec: prec}
-	}
-	scale := uint(r.prec) + uint(o.prec)
-	if scale < uint(prec) {
-		prod.Mul(prod, safeGetPrecisionMultiplier(int(uint(prec)-scale)))
-	} else if scale > uint(prec) {
-		discard := scale - uint(prec)
-		var rem big.Int
-		div := tenInt
-		if discard > uint(prod.BitLen()) {
-			rem.SetInt64(int64(prod.Sign()))
-			prod.SetInt64(0)
-		} else {
-			div = safeGetPrecisionMultiplier(int(discard))
-			prod.QuoRem(prod, div, &rem)
-		}
-		if rem.Sign() != 0 {
-			applyDivisionRounding(prod, &rem, div, mode)
-		}
-	}
-	return refDecimal{i: prod, prec: prec}
+	return refRounded(new(big.Rat).Mul(r.rational(), o.rational()), prec, mode)
 }
 
 func (r refDecimal) QuoWithPrec(o refDecimal, prec int, mode RoundingMode) refDecimal {
-	requireNonNegativePrecision(prec)
-	validateRoundingMode(mode)
-	r = refInit(r)
-	o = refInit(o)
-	if o.i.Sign() == 0 {
+	if o.IsZero() {
 		panic(ErrDivideByZero)
 	}
-	if r.i.Sign() == 0 {
-		return refDecimal{i: big.NewInt(0), prec: prec}
-	}
-	num, den := r.i, o.i
-	shift := prec - r.prec
-	if shift > math.MaxInt-o.prec {
-		panic(fmt.Errorf("division scale overflow: %w", ErrOverflow))
-	}
-	shift += o.prec
-	if shift > 0 {
-		num = new(big.Int).Mul(num, safeGetPrecisionMultiplier(shift))
-	} else if shift < 0 {
-		den = new(big.Int).Mul(den, safeGetPrecisionMultiplier(-shift))
-	}
-	quo, rem := new(big.Int).QuoRem(num, den, new(big.Int))
-	if rem.Sign() != 0 {
-		applyDivisionRounding(quo, rem, den, mode)
-	}
-	return refDecimal{i: quo, prec: prec}
+	return refRounded(new(big.Rat).Quo(r.rational(), o.rational()), prec, mode)
 }
 
 func (r refDecimal) QuoRem(o refDecimal) (refDecimal, refDecimal) {
@@ -232,7 +215,7 @@ func (r refDecimal) Shift(places int) refDecimal {
 	}
 	tp := int64(r.prec) - int64(places)
 	if tp < 0 {
-		return refDecimal{i: new(big.Int).Mul(r.i, safeGetPrecisionMultiplier(int(-tp))), prec: 0}
+		return refDecimal{i: new(big.Int).Mul(r.i, refPowerOfTen(int(-tp))), prec: 0}
 	}
 	if tp > math.MaxInt32 {
 		panic(fmt.Errorf("precision overflow: %w", ErrOverflow))
@@ -250,9 +233,10 @@ func (r refDecimal) StripTrailingZeros() refDecimal {
 	}
 	v := new(big.Int).Set(r.i)
 	var rem big.Int
+	ten := big.NewInt(10)
 	p := r.prec
 	for p > 0 {
-		q, _ := new(big.Int).QuoRem(v, tenInt, &rem)
+		q, _ := new(big.Int).QuoRem(v, ten, &rem)
 		if rem.Sign() != 0 {
 			break
 		}
@@ -364,16 +348,17 @@ func refNewFromString(str string) (refDecimal, error) {
 			return refDecimal{}, ErrInvalidFormat
 		}
 	}
-	prec -= int(expOffset)
-	if prec > maxParsedPrecision || prec < -maxParsedPrecision {
+	widePrec := int64(prec) - expOffset
+	if widePrec > maxParsedPrecision || widePrec < -maxParsedPrecision {
 		return refDecimal{}, ErrInvalidFormat
 	}
+	prec = int(widePrec)
 	combined, ok := new(big.Int).SetString(combinedStr, 10)
 	if !ok {
 		return refDecimal{}, ErrInvalidFormat
 	}
 	if prec < 0 {
-		combined.Mul(combined, safeGetPrecisionMultiplier(-prec))
+		combined.Mul(combined, refPowerOfTen(-prec))
 		prec = 0
 	}
 	if neg {
@@ -411,7 +396,7 @@ func assertDecimalInvariant(t testing.TB, d Decimal) {
 	}
 }
 
-func assertEquivalent(t testing.TB, op string, got Decimal, want refDecimal) {
+func assertReferenceState(t testing.TB, op string, got Decimal, want refDecimal) {
 	t.Helper()
 	assertDecimalInvariant(t, got)
 	if got.IsNil() != want.IsNil() {
@@ -427,10 +412,18 @@ func assertEquivalent(t testing.TB, op string, got Decimal, want refDecimal) {
 		t.Fatalf("%s: Precision got=%d want=%d (got=%s want=%s)", op, got.Precision(), want.prec, got.StringWithTrailingZeros(), want.StringWithTrailingZeros())
 	}
 	if !want.IsNil() {
+		if (got.big != nil) != (want.i.BitLen() > 128) {
+			t.Fatalf("%s: wrong representation for %d-bit magnitude", op, want.i.BitLen())
+		}
 		if got.BigInt().Cmp(want.i) != 0 {
 			t.Fatalf("%s: BigInt got=%s want=%s (prec=%d)", op, got.BigInt(), want.i, want.prec)
 		}
 	}
+}
+
+func assertEquivalent(t testing.TB, op string, got Decimal, want refDecimal) {
+	t.Helper()
+	assertReferenceState(t, op, got, want)
 	if want.prec <= 2000 {
 		if gs, ws := got.String(), want.String(); gs != ws {
 			t.Fatalf("%s: String got=%q want=%q", op, gs, ws)
@@ -461,6 +454,15 @@ func assertEquivalent(t testing.TB, op string, got Decimal, want refDecimal) {
 	}
 }
 
+func mustReferenceDecimal(t testing.TB, literal string) refDecimal {
+	t.Helper()
+	ref, err := refNewFromString(literal)
+	if err != nil {
+		t.Fatalf("invalid reference literal %q: %v", literal, err)
+	}
+	return ref
+}
+
 func capturePanic(fn func()) (p any) {
 	defer func() { p = recover() }()
 	fn()
@@ -475,7 +477,10 @@ func checkSamePanic(t testing.TB, op string, gotPanic, wantPanic any) {
 	if gotPanic != nil {
 		ge, gok := gotPanic.(error)
 		we, wok := wantPanic.(error)
-		if gok && wok {
+		if gok != wok {
+			t.Fatalf("%s: panic type mismatch: got=%T want=%T", op, gotPanic, wantPanic)
+		}
+		if gok {
 			for _, sentinel := range []error{ErrOverflow, ErrDivideByZero, ErrInvalidPrecision, ErrRoundUnnecessary} {
 				if errors.Is(ge, sentinel) != errors.Is(we, sentinel) {
 					t.Fatalf("%s: panic error mismatch: got=%v want=%v", op, ge, we)
@@ -510,6 +515,33 @@ func u256ToBigInt(v u256) *big.Int {
 }
 
 func TestU128AndU256BoundaryOps(t *testing.T) {
+	t.Run("big-word-conversions", func(t *testing.T) {
+		// Exercise zero and each 32-bit word length, with nonzero lower
+		// words so swapped words or truncated shifts change the result.
+		for _, coefficient := range []u128{
+			{}, {lo: 0x12345678}, {lo: 0x0123456789abcdef},
+			{lo: 0x0123456789abcdef, hi: 0x07654321},
+			{lo: 0x0123456789abcdef, hi: 0xfedcba9876543210},
+		} {
+			positive := u256ToBigInt(u256{coefficient.lo, coefficient.hi})
+			for _, negative := range []bool{false, true} {
+				want := new(big.Int).Set(positive)
+				if negative {
+					want.Neg(want)
+				}
+				lo, hi := bigIntAbsToU128(want)
+				if (u128{lo: lo, hi: hi}) != coefficient {
+					t.Fatalf("extract %s = (%x, %x), want %+v", want, lo, hi, coefficient)
+				}
+				got := setU128BigInt(big.NewInt(99), coefficient.lo, coefficient.hi, negative)
+				if got.Cmp(want) != 0 {
+					t.Fatalf("construct %+v = %s, want %s", coefficient, got, want)
+				}
+				assertReferenceState(t, "big.Int constructor", NewFromBigIntWithPrec(want, 9), refFromBigInt(want, 9))
+			}
+		}
+	})
+
 	edgeU128 := []u128{
 		{0, 0},
 		{1, 0},
@@ -528,16 +560,13 @@ func TestU128AndU256BoundaryOps(t *testing.T) {
 		{math.MaxUint64, math.MaxUint64},
 		pow10u128[19],
 		pow10u128[38],
-		// Knuth Algorithm D D6 add-back trigger patterns:
-		{0, 0x8000000000000000},
-		{math.MaxUint64, 0x8000000000000000},
-		{math.MaxUint64, 0x8000000000000001},
+		{math.MaxUint64, (1 << 63) + 1},
 	}
 
 	limit128 := new(big.Int).Lsh(big.NewInt(1), 128)
 
 	for _, a := range edgeU128 {
-		ab := u128ToBigInt(a.lo, a.hi, false)
+		ab := u256ToBigInt(u256{a.lo, a.hi})
 		// appendU128Decimal
 		if got := string(appendU128Decimal(nil, a)); got != ab.String() {
 			t.Fatalf("appendU128Decimal(%+v) = %q, want %q", a, got, ab.String())
@@ -547,7 +576,7 @@ func TestU128AndU256BoundaryOps(t *testing.T) {
 		}
 
 		for _, b := range edgeU128 {
-			bb := u128ToBigInt(b.lo, b.hi, false)
+			bb := u256ToBigInt(u256{b.lo, b.hi})
 
 			// u128Add
 			sum, carry := u128Add(a, b)
@@ -608,16 +637,33 @@ func TestU128AndU256BoundaryOps(t *testing.T) {
 		}
 	}
 
-	// Explicit Knuth D6 add-back trigger test:
-	// v = (0x8000000000000000, 0xffffffffffffffff), u2=0x7fffffffffffffff, u1=0xffffffffffffffff, u0=0
-	d6Div := u128{lo: math.MaxUint64, hi: 1 << 63}
-	u2, u1, u0 := uint64(1<<63)-1, uint64(math.MaxUint64), uint64(0)
-	q, r := div192by128(u2, u1, u0, d6Div)
-	nb := u256ToBigInt(u256{u0, u1, u2, 0})
-	db := u128ToBigInt(d6Div.lo, d6Div.hi, false)
-	wq, wr := new(big.Int).QuoRem(nb, db, new(big.Int))
-	if new(big.Int).SetUint64(q).Cmp(wq) != 0 || u128ToBigInt(r.lo, r.hi, false).Cmp(wr) != 0 {
-		t.Fatalf("Knuth D6 trigger mismatch: got (%x, %+v), want (%s, %s)", q, r, wq, wr)
+	for _, tc := range []struct {
+		name string
+		n, d u128
+	}{
+		// With B = 2^64, the estimate for 2B/(B+1) is 2.
+		{"overestimate", u128{hi: 2}, u128{lo: 1, hi: 1}},
+		// The estimate for (B^2-1)/(B+3) uses B+2 and gives B-2.
+		// Its trial product is B^2+B-6, which overflows 128 bits.
+		{"overflowing estimate", u128{lo: math.MaxUint64, hi: math.MaxUint64}, u128{lo: 3, hi: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n := u128ToBigInt(tc.n.lo, tc.n.hi, false)
+			d := u128ToBigInt(tc.d.lo, tc.d.hi, false)
+			wantQ, wantR := new(big.Int).QuoRem(n, d, new(big.Int))
+			q, r := u128Div128(tc.n, tc.d)
+			if q.hi != 0 || q.lo != wantQ.Uint64() || u128ToBigInt(r.lo, r.hi, false).Cmp(wantR) != 0 {
+				t.Fatalf("division = (%v, %v), want (%s, %s)", q, r, wantQ, wantR)
+			}
+		})
+	}
+
+	// The most significant differing limb decides, irrespective of lower limbs.
+	a, b := u256{math.MaxUint64, math.MaxUint64, 1, 2}, u256{0, 0, 2, 2}
+	for _, pair := range [][2]u256{{a, b}, {b, a}, {a, a}} {
+		if got, want := u256Cmp(pair[0], pair[1]), u256ToBigInt(pair[0]).Cmp(u256ToBigInt(pair[1])); got != want {
+			t.Fatalf("comparison = %d, want %d", got, want)
+		}
 	}
 }
 
@@ -661,6 +707,8 @@ func TestSVOBoundaryMatrix(t *testing.T) {
 		{"maxUint64", NewFromUint64(math.MaxUint64, 4), refFromBigInt(new(big.Int).SetUint64(math.MaxUint64), 4)},
 		makePairBig("2^64", twoPow64, 2),
 		makePairBig("-2^64", new(big.Int).Neg(twoPow64), 2),
+		makePairBig("2^64-integer", twoPow64, 0),
+		makePairBig("MinInt64-1", new(big.Int).Sub(big.NewInt(math.MinInt64), big.NewInt(1)), 0),
 		makePairBig("2^64+1", new(big.Int).Add(twoPow64, big.NewInt(1)), 6),
 		makePairBig("u128Max-1", new(big.Int).Sub(u128MaxBig, big.NewInt(1)), 0),
 		makePairBig("u128Max", u128MaxBig, 0),
@@ -674,6 +722,8 @@ func TestSVOBoundaryMatrix(t *testing.T) {
 		makePairBig("-10^38", new(big.Int).Neg(ten38), 38),
 		makePairBig("10^39", ten39, 39),
 		makePairBig("-10^39", new(big.Int).Neg(ten39), 39),
+		makePairBig("big-tiny", twoPow128, 129),
+		makePairBig("negative-big-tiny", new(big.Int).Neg(twoPow128), 129),
 		// Halfway / tie values
 		{"pos-half", MustFromString("2.5"), refNew(25, 1)},
 		{"neg-half", MustFromString("-2.5"), refNew(-25, 1)},
@@ -689,7 +739,73 @@ func TestSVOBoundaryMatrix(t *testing.T) {
 		RoundUnnecessary,
 	}
 
-	// Verify base values, unary ops, Int64/Uint64/IsInteger, Rescale, Shift, StripTrailingZeros.
+	t.Run("integer-inspection", func(t *testing.T) {
+		inspection := append([]pair(nil), values...)
+		for _, integer := range []string{"1", "-1", "-9223372036854775808", "9223372036854775808", "18446744073709551615", "18446744073709551616"} {
+			literal := integer + "." + strings.Repeat("0", 40)
+			inspection = append(inspection, pair{integer + "-scale40", MustFromString(literal), mustReferenceDecimal(t, literal)})
+		}
+		for _, a := range inspection {
+			t.Run(a.name, func(t *testing.T) {
+				checkIntegerInspection(t, a.d, a.r)
+			})
+		}
+	})
+
+	t.Run("power-and-significant-figures", func(t *testing.T) {
+		for _, a := range values {
+			t.Run(a.name, func(t *testing.T) {
+				for _, power := range []int64{-3, -1, 0, 1, 2, 3} {
+					var got Decimal
+					p := capturePanic(func() { got = a.d.Power(power) })
+					if a.r.IsZero() && power < 0 {
+						if err, ok := p.(error); !ok || !errors.Is(err, ErrDivideByZero) {
+							t.Fatalf("Power(%d) panic = %v, want ErrDivideByZero", power, p)
+						}
+					} else {
+						if p != nil {
+							t.Fatalf("Power(%d) panicked: %v", power, p)
+						}
+						assertReferenceState(t, "Power", got, a.r.Power(power))
+					}
+					assertReferenceState(t, "Power input", a.d, a.r)
+				}
+				for _, figures := range []int{1, 2, 10, 39, 41} {
+					for _, mode := range allModes {
+						var got Decimal
+						var want refDecimal
+						gp := capturePanic(func() { got = a.d.SignificantFigures(figures, mode) })
+						wp := capturePanic(func() { want = a.r.SignificantFigures(figures, mode) })
+						op := fmt.Sprintf("SignificantFigures(%d,%d)", figures, mode)
+						checkSamePanic(t, op, gp, wp)
+						if gp == nil {
+							assertReferenceState(t, op, got, want)
+						} else if err, ok := gp.(error); !ok || !errors.Is(err, ErrRoundUnnecessary) {
+							t.Fatalf("%s: unexpected panic %v", op, gp)
+						}
+						assertReferenceState(t, op+" input", a.d, a.r)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("tiny-inline-product", func(t *testing.T) {
+		b := NewFromBigIntWithPrec(u128MaxBig, 80)
+		br := refFromBigInt(u128MaxBig, 80)
+		for _, coefficient := range []*big.Int{u128MaxBig, new(big.Int).Neg(u128MaxBig)} {
+			a := NewFromBigIntWithPrec(coefficient, 78)
+			ar := refFromBigInt(coefficient, 78)
+			exact := new(big.Rat).Mul(ar.rational(), br.rational())
+			for _, mode := range allModes {
+				checkRationalRounding(t, exact, 80, mode, func() Decimal { return a.Mul(b, mode) })
+				assertReferenceState(t, "Mul left input", a, ar)
+				assertReferenceState(t, "Mul right input", b, br)
+			}
+		}
+	})
+
+	// Verify base values, unary operations, rescaling and normalization.
 	for _, a := range values {
 		assertEquivalent(t, "base/"+a.name, a.d, a.r)
 		assertEquivalent(t, "Neg/"+a.name, a.d.Neg(), a.r.Neg())
@@ -763,6 +879,8 @@ func TestSVOBoundaryMatrix(t *testing.T) {
 						assertEquivalent(t, fmt.Sprintf("QuoWithPrec(%s,%d,%d)", tag, tp, mode), gd, wr)
 					}
 				}
+				assertReferenceState(t, "left operand", a.d, a.r)
+				assertReferenceState(t, "right operand", b.d, b.r)
 			}
 		}
 	}
@@ -797,28 +915,9 @@ func TestSVOBoundaryMatrix(t *testing.T) {
 		}
 		assertEquivalent(t, "shrink-quo", shrunkQuo, refFromBigInt(new(big.Int).Lsh(big.NewInt(1), 127), 0))
 
-		// Rounding u128Max.9 up to 2^128 (carry past 128 bits inside finishDivRounding)
-		nearMaxFrac := NewFromBigIntWithPrec(u128MaxBig, 0).Add(MustFromString("0.9"))
-		// nearMaxFrac is > 2^128 because scaled by 10, so test directly with u128Max / 10^0 via QuoWithPrec:
-		// (2^128 - 1) + 0.6 -> QuoWithPrec: (u128Max*2 + 1) / 2 rounded HalfUp
-		// Also test exact carry out of finishDivRounding: quo = u128Max, rem != 0, inc = true!
-		// Take d = u128Max at prec=0, d2 = 1 at prec=0 -> no rem.
-		// Take d = (u128Max * 10 + 5) / 10 -> wait, d is big; instead use QuoWithPrec with inline u128Max:
-		// num = u128Max, den = 1, prec = 0 has rem=0; for rem != 0 and quo = u128Max:
-		// num = u128Max * 10 (in u256!) / den = 10 -> no rem;
-		// num = u128Max, den = 1 -> instead: u128Max at prec=1, QuoWithPrec(0.1, 0) -> no;
-		// num = u128Max (prec=0), shift = 1 => num256 = u128Max * 10. Divide by den = 10 - 0? No, if den = 9: quo > u128Max.
-		// If num = u128Max, prec = 1, den = 10, shift = 1: num256 = u128Max * 10, den = 10 -> exact.
-		// To get quo = u128Max and rem > 0 in u256DivU128: need u128Max*den + r = num * 10^shift.
-		// Choose den = 3, shift = 1: we need floor(num * 10 / 3) == u128Max and (num*10)%3 != 0.
-		// u128Max * 3 = 1020847100762815390390123822295304634365; / 10 = 102084710076281539039012382229530463436 + rem 5.
-		// So num = 102084710076281539039012382229530463437 (< u128Max!), den = 3, shift = 1:
-		// num * 10 = 1020847100762815390390123822295304634370 = u128Max * 3 + 5? Wait: 5 >= 3, so num = ...36 gives *10 = ...360 = u128Max*3 - 5.
-		// With den = 7: u128Max * 7 = 2381976568446569244243622252022377480185.
-		// Wait: 2381976568446569244243622252022377480190 / 7 = u128Max rem 5!
-		// So num = 238197656844656924424362225202237748019 (< u128Max), prec=0, den = 7 (prec=0), targetPrec = 1 (shift = 1):
-		// num * 10 = 2381976568446569244243622252022377480190 = u128Max * 7 + 5!
-		// Quo = u128Max, Rem = 5, Div = 7 -> 2*5 = 10 > 7 -> rounds UP to 2^128!!
+		// At scale 1 the quotient coefficient is 2^128-1 with remainder
+		// 5 over 7. Rounding up carries into the fifth 32-bit big.Word.
+
 		carryNum := MustFromString("238197656844656924424362225202237748019")
 		if carryNum.big != nil {
 			t.Fatal("carryNum must be inline")
@@ -834,7 +933,6 @@ func TestSVOBoundaryMatrix(t *testing.T) {
 				assertEquivalent(t, fmt.Sprintf("carry-u128Max(sign=%d,mode=%d)", sign, mode), got, want)
 			}
 		}
-		_ = nearMaxFrac
 
 		// StripTrailingZeros shrinking big.Int back to inline
 		bigWithZeros := NewFromBigIntWithPrec(new(big.Int).Mul(big.NewInt(12345), ten39), 42)
@@ -976,8 +1074,8 @@ func FuzzU128AndU256Ops(f *testing.F) {
 		a := u128{lo: alo, hi: ahi}
 		b := u128{lo: blo, hi: bhi}
 		c := u128{lo: clo, hi: chi}
-		ab := u128ToBigInt(a.lo, a.hi, false)
-		bb := u128ToBigInt(b.lo, b.hi, false)
+		ab := u256ToBigInt(u256{a.lo, a.hi})
+		bb := u256ToBigInt(u256{b.lo, b.hi})
 
 		if string(appendU128Decimal(nil, a)) != ab.String() {
 			t.Fatalf("appendU128Decimal mismatch for %s", ab)
@@ -990,7 +1088,7 @@ func FuzzU128AndU256Ops(f *testing.F) {
 		}
 
 		if !c.isZero() {
-			cb := u128ToBigInt(c.lo, c.hi, false)
+			cb := u256ToBigInt(u256{c.lo, c.hi})
 			q, r := u128Div128(a, c)
 			wq, wr := new(big.Int).QuoRem(ab, cb, new(big.Int))
 			if u128ToBigInt(q.lo, q.hi, false).Cmp(wq) != 0 || u128ToBigInt(r.lo, r.hi, false).Cmp(wr) != 0 {
@@ -1010,7 +1108,7 @@ func FuzzU128AndU256Ops(f *testing.F) {
 }
 
 func buildFuzzPair(lo, hi uint64, extraByte uint8, neg bool, prec int) (Decimal, refDecimal) {
-	v := u128ToBigInt(lo, hi, false)
+	v := u256ToBigInt(u256{lo, hi})
 	// When extraByte != 0, exercise >128-bit values as well (129..136 bits).
 	if extraByte&0x03 == 0x03 {
 		v.Add(v, new(big.Int).Lsh(big.NewInt(int64(extraByte>>2)+1), 128))
@@ -1086,6 +1184,8 @@ func FuzzSVOArithmeticEquivalence(f *testing.F) {
 				assertEquivalent(t, "QuoWithPrec", gd, wr)
 			}
 		}
+		assertReferenceState(t, "left operand after arithmetic", a, ra)
+		assertReferenceState(t, "right operand after arithmetic", b, rb)
 	})
 }
 
@@ -1115,8 +1215,12 @@ func FuzzSVOStringAndBinaryEquivalence(f *testing.F) {
 			t.Fatalf("NewFromString(%q): gotErr=%v wantErr=%v", input, gerr, werr)
 		}
 		if gerr != nil {
+			if !errors.Is(gerr, ErrInvalidFormat) {
+				t.Fatalf("invalid decimal: got %v, want ErrInvalidFormat", gerr)
+			}
+			assertReferenceState(t, "failed parse", got, refDecimal{})
 			return
 		}
-		assertEquivalent(t, fmt.Sprintf("NewFromString(%q)", input), got, want)
+		assertEquivalent(t, "parsed decimal", got, want)
 	})
 }

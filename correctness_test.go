@@ -186,3 +186,58 @@ func yamlTestDecoder(value any, decodeErr error) func(any) error {
 		return yaml.Unmarshal(data, target)
 	}
 }
+
+func TestYAMLScalarTokenPaths(t *testing.T) {
+	const anchored = "&amount 1234567890123456789012345678901234567890.1200"
+	const literal = "1234567890123456789012345678901234567890.1200"
+	for _, tc := range []struct {
+		name, source      string
+		resolved          any
+		wantInvalidFormat bool
+	}{
+		{"anchor", anchored, float64(0), false},
+		{"syntax error", "[unterminated", float64(0), false},
+		{"multiple documents", "1\n---\n2\n", uint64(1), true},
+		{"invalid integer token", "12x", int64(12), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Supply the two parts of the decoder callback independently.
+			// Some framework dispatch paths reject bad syntax earlier or
+			// strip anchors before handing the raw scalar to the package.
+			decode := func(target any) error {
+				switch target := target.(type) {
+				case *any:
+					*target = tc.resolved
+					return nil
+				case *yamlDecimalScalar:
+					return target.UnmarshalYAML([]byte(tc.source))
+				default:
+					t.Fatalf("unexpected YAML callback target %T", target)
+					return nil
+				}
+			}
+			start := "-9876543210987654321098765432109876543210.50"
+			d := MustFromString(start)
+			n := NullDecimal{Decimal: d, Valid: false}
+			err, nullErr := d.UnmarshalYAML(decode), n.UnmarshalYAML(decode)
+			want := mustReferenceDecimal(t, start)
+			if tc.name == "anchor" {
+				want = mustReferenceDecimal(t, literal)
+				if err != nil || nullErr != nil || !n.Valid {
+					t.Fatalf("anchored scalar: Decimal=%v, NullDecimal=%v, valid=%v", err, nullErr, n.Valid)
+				}
+			} else {
+				for _, decodeErr := range []error{err, nullErr} {
+					if !errors.Is(decodeErr, ErrUnmarshal) || (tc.wantInvalidFormat && !errors.Is(decodeErr, ErrInvalidFormat)) {
+						t.Fatalf("YAML decoder lost error identity: %v", decodeErr)
+					}
+				}
+				if n.Valid {
+					t.Fatal("failed decode changed Valid")
+				}
+			}
+			assertReferenceState(t, "YAML receiver", d, want)
+			assertReferenceState(t, "nullable YAML receiver", n.Decimal, want)
+		})
+	}
+}

@@ -1080,7 +1080,8 @@ func (d Decimal) IntPart() *big.Int {
 	return new(big.Int).Quo(d.big, safeGetPrecisionMultiplier(prec))
 }
 
-// Remainder returns the integer part and fractional part of d.
+// Remainder returns the integer part truncated toward zero and the signed
+// fractional coefficient at d's scale. The returned integers are independent.
 func (d Decimal) Remainder() (intPart *big.Int, fractionPart *big.Int) {
 	if d.IsZero() {
 		return new(big.Int), new(big.Int)
@@ -1096,6 +1097,10 @@ func (d Decimal) Remainder() (intPart *big.Int, fractionPart *big.Int) {
 		q, r := u128Div128(u128{lo: d.lo, hi: d.hi}, pow10u128[prec])
 		neg := d.meta&flagBit != 0
 		return u128ToBigInt(q.lo, q.hi, neg), u128ToBigInt(r.lo, r.hi, neg)
+	}
+	if prec >= d.big.BitLen() {
+		// |coefficient| < 2^BitLen <= 10^prec, so division is unnecessary.
+		return new(big.Int), d.toBigInt()
 	}
 	return new(big.Int).QuoRem(d.big, safeGetPrecisionMultiplier(prec), new(big.Int))
 }
