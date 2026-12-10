@@ -584,13 +584,13 @@ See the [full results, allocation counts, library versions, and rerun command](d
 - Changelog format: <https://keepachangelog.com/>
 - changelog file: [`CHANGELOG.md`](CHANGELOG.md)
 - GitHub release trigger: tags matching `v*.*.*`
-- [v0.9.0 release notes (12 languages)](docs/releases/v0.9.0.md#languages)
+- [v0.10.0 release notes (12 languages)](docs/releases/v0.10.0.md#languages)
 - [Maintainer release procedure](docs/releasing.md)
 
-Install v0.9.0 with the following command.
+Install v0.10.0 with the following command.
 
 ```bash
-go get github.com/exc-works/decimal@v0.9.0
+go get github.com/exc-works/decimal@v0.10.0
 ```
 
 ### BSON support (optional)
