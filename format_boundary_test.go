@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -94,4 +95,102 @@ func BenchmarkStripLargeScale(b *testing.B) {
 	for b.Loop() {
 		benchDecimalResult = d.StripTrailingZeros()
 	}
+}
+
+func TestAlternateDecimalFormat(t *testing.T) {
+	const large = "1234567890123456789012345678901234567890"
+	formats := [...]string{"%#f", "%#.0f", "%#.0e", "%#.0E", "%#g", "%#.0g", "%#.1g", "%#.4g"}
+	for _, tc := range []struct {
+		input string
+		want  [len(formats)]string
+	}{
+		{"0", [...]string{"0.", "0.", "0.e+00", "0.E+00", "0.00000", "0.", "0.", "0.000"}},
+		{"2.50", [...]string{"2.50", "2.", "2.e+00", "2.E+00", "2.50000", "2.", "2.", "2.500"}},
+		{"-3.50", [...]string{"-3.50", "-4.", "-4.e+00", "-4.E+00", "-3.50000", "-4.", "-4.", "-3.500"}},
+		{large, [...]string{large + ".", large + ".", "1.e+39", "1.E+39", "1.23457e+39", "1.e+39", "1.e+39", "1.235e+39"}},
+		{"-" + large, [...]string{"-" + large + ".", "-" + large + ".", "-1.e+39", "-1.E+39", "-1.23457e+39", "-1.e+39", "-1.e+39", "-1.235e+39"}},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			d, ref := MustFromString(tc.input), mustReferenceDecimal(t, tc.input)
+			for i, format := range formats {
+				if got := fmt.Sprintf(format, d); got != tc.want[i] {
+					t.Errorf("%s = %q, want %q", format, got, tc.want[i])
+				}
+				assertReferenceState(t, "formatted input", d, ref)
+			}
+		})
+	}
+}
+
+func TestFormatBigCoefficient(t *testing.T) {
+	const input = "-1234567890123456789012345678901234567890.1250"
+	d, ref := MustFromString(input), mustReferenceDecimal(t, input)
+	for _, tc := range []struct{ format, want string }{
+		{"%e", "-1.234568e+39"},
+		{"%E", "-1.234568E+39"},
+		{"%g", "-1.234567890123456789012345678901234567890125e+39"},
+		{"%G", "-1.234567890123456789012345678901234567890125E+39"},
+		{"%f", input},
+		{"%.2f", "-1234567890123456789012345678901234567890.12"},
+	} {
+		if got := fmt.Sprintf(tc.format, d); got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.format, got, tc.want)
+		}
+		assertReferenceState(t, "formatted input", d, ref)
+	}
+}
+
+func FuzzDecimalParseAndFormat(f *testing.F) {
+	for _, seed := range []string{
+		"", "1e-", "01.2.3", "+003.400", "1e-131073", "1e131072", "1e-131072", "\xff",
+		"-0.00", "-0.00009999", "999.9500", "1.25",
+		"340282366920938463463374607431768211455",
+		"-340282366920938463463374607431768211456.1250",
+	} {
+		f.Add(seed, uint8(1))
+	}
+	f.Fuzz(func(t *testing.T, input string, precision uint8) {
+		if len(input) > 512 {
+			t.Skip()
+		}
+		want, refErr := refNewFromString(input)
+		d, err := NewFromString(input)
+		if refErr != nil {
+			if !errors.Is(err, ErrInvalidFormat) {
+				t.Fatalf("invalid decimal: got %v, want ErrInvalidFormat", err)
+			}
+			assertReferenceState(t, "failed parse", d, refDecimal{})
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertReferenceState(t, "parsed decimal", d, want)
+
+		fixed := fmt.Sprintf("%f", d)
+		if fixed != want.StringWithTrailingZeros() {
+			t.Fatal("fixed form differs from reference")
+		}
+		reparsed, err := NewFromString(fixed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertReferenceState(t, "fixed round trip", reparsed, want)
+
+		for _, format := range []string{"%g", "%G"} {
+			rendered := fmt.Sprintf(format, d)
+			rational, ok := new(big.Rat).SetString(rendered)
+			if !ok || rational.Cmp(want.rational()) != 0 {
+				t.Fatalf("%s failed to preserve the exact value", format)
+			}
+		}
+		// Bound the requested output scale, independent of the parsed scale.
+		scale := int(precision % 33)
+		coefficient, _ := roundedRationalReference(want.rational(), scale, RoundHalfEven)
+		rounded := refFromBigInt(coefficient, scale)
+		if got := fmt.Sprintf("%.*f", scale, d); got != rounded.StringWithTrailingZeros() {
+			t.Fatalf("fixed rounding differed at scale %d", scale)
+		}
+		assertReferenceState(t, "formatted source", d, want)
+	})
 }

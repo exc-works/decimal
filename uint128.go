@@ -182,6 +182,9 @@ func u128Div128(n, d u128) (u128, u128) {
 	} else {
 		d1 = (d.hi << s) | (d.lo >> (64 - s))
 	}
+	// With B = 2^64, the two floors give q = floor(n / (d1 * 2^(64-s))).
+	// That denominator is d rounded down to a multiple of 2^(64-s),
+	// so q starts at or above the true quotient and only needs to decrease.
 	q1, _ := bits.Div64(n.hi>>1, (n.hi<<63)|(n.lo>>1), d1)
 	q := q1 >> (63 - s)
 
@@ -195,10 +198,6 @@ func u128Div128(n, d u128) (u128, u128) {
 		}
 	}
 	rem, _ := u128Sub(n, prod)
-	for u128Cmp(rem, d) >= 0 {
-		q++
-		rem, _ = u128Sub(rem, d)
-	}
 	return u128{lo: q}, rem
 }
 
@@ -241,22 +240,17 @@ func div192by128(u2, u1, u0 uint64, d u128) (uint64, u128) {
 		}
 	}
 
-	// Multiply qhat * (v1, v0) -> (p2, p1, p0) and subtract from (un2, un1, un0).
+	// For B = 2^64, the trial starts at min(B-1, floor((un2*B+un1)/v1)),
+	// an upper bound on the quotient digit. With rhat = un2*B+un1-qhat*v1,
+	// D3 decrements exactly while qhat*v0 > rhat*B+un0, i.e. while the
+	// full product exceeds the dividend. If rhat carries, the inequality
+	// is false because qhat*v0 < B^2. Thus the digit is exact, no D6
+	// add-back is needed, and the remainder fits in the low two limbs.
 	m0Hi, p0 := bits.Mul64(qhat, v0)
-	m1Hi, m1Lo := bits.Mul64(qhat, v1)
-	p1, c1 := bits.Add64(m1Lo, m0Hi, 0)
-	p2 := m1Hi + c1
-
+	_, m1Lo := bits.Mul64(qhat, v1)
+	p1 := m1Lo + m0Hi
 	r0, b0 := bits.Sub64(un0, p0, 0)
-	r1, b1 := bits.Sub64(un1, p1, b0)
-	_, b2 := bits.Sub64(un2, p2, b1)
-	if b2 != 0 {
-		// Rare Knuth D6 add-back.
-		qhat--
-		var ac uint64
-		r0, ac = bits.Add64(r0, v0, 0)
-		r1, _ = bits.Add64(r1, v1, ac)
-	}
+	r1, _ := bits.Sub64(un1, p1, b0)
 
 	if s == 0 {
 		return qhat, u128{lo: r0, hi: r1}

@@ -27,6 +27,8 @@ import (
 //   - decimal_nonzero
 //   - decimal_max_precision (param: non-negative integer, max number of decimal places (scale); see validateDecimalMaxPrecision)
 //
+// Numeric tags treat an uninitialized Decimal as zero at scale 0.
+// The decimal_required tag checks whether the field was initialized.
 // Use built-in omitempty as usual.
 //
 // Validator tag parameters must be compile-time constants. Passing malformed
@@ -457,44 +459,23 @@ func validateDecimalBetween(fl validator.FieldLevel) bool {
 	if !ok {
 		return false
 	}
-	if field.IsNil() {
-		return false
-	}
 	min, max := mustParseDecimalRangeParam(fl.Param())
-	return field.GTE(min) && field.LTE(max)
+	return Between(field, min, max)
 }
 
 func validateDecimalPositive(fl validator.FieldLevel) bool {
 	field, ok := decimalFromField(fl.Field())
-	if !ok {
-		return false
-	}
-	if field.IsNil() {
-		return false
-	}
-	return field.IsPositive()
+	return ok && field.IsPositive()
 }
 
 func validateDecimalNegative(fl validator.FieldLevel) bool {
 	field, ok := decimalFromField(fl.Field())
-	if !ok {
-		return false
-	}
-	if field.IsNil() {
-		return false
-	}
-	return field.IsNegative()
+	return ok && field.IsNegative()
 }
 
 func validateDecimalNonzero(fl validator.FieldLevel) bool {
 	field, ok := decimalFromField(fl.Field())
-	if !ok {
-		return false
-	}
-	if field.IsNil() {
-		return false
-	}
-	return !field.IsZero()
+	return ok && field.IsNotZero()
 }
 
 // validateDecimalMaxPrecision implements the decimal_max_precision tag.

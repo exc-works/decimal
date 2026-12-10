@@ -1,177 +1,146 @@
-package decimal_test
+package decimal
 
 import (
-	"fmt"
 	"math/big"
+	"strconv"
 	"sync"
 	"testing"
-
-	"github.com/exc-works/decimal"
 )
 
-// TestConcurrentReadsImmutable spins up many goroutines that all share a
-// single Decimal value and exercise read-only / value-receiver methods.
-// Under the -race detector this will fail if any of these methods mutate
-// shared state.
+var ownershipCases = []struct {
+	name, literal string
+	heap          bool
+}{
+	{"inline", "1234.5607", false},
+	{"heap", "-12345678901234567890123456789012345678901234567890.5607", true},
+}
+
+func forEachOwnershipCase(t *testing.T, check func(*testing.T, Decimal, refDecimal)) {
+	t.Helper()
+	for _, tc := range ownershipCases {
+		t.Run(tc.name, func(t *testing.T) {
+			d := MustFromString(tc.literal)
+			ref := mustReferenceDecimal(t, tc.literal)
+			if (d.big != nil) != tc.heap {
+				t.Fatal("fixture uses the wrong coefficient representation")
+			}
+			assertReferenceState(t, "fixture", d, ref)
+			check(t, d, ref)
+			assertReferenceState(t, "fixture after operations", d, ref)
+		})
+	}
+}
+
+func runConcurrentWorkers(work func(int)) {
+	var workers sync.WaitGroup
+	for id := range 32 {
+		workers.Go(func() { work(id) })
+	}
+	workers.Wait()
+}
+
 func TestConcurrentReadsImmutable(t *testing.T) {
-	d := decimal.MustFromString("123.456789")
-	const N = 64
-
-	var wg sync.WaitGroup
-	for i := 0; i < N; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for j := 0; j < 1000; j++ {
-				_ = d.String()
-				_ = d.StringWithTrailingZeros()
-				_ = d.IntPart()
-				_ = d.Precision()
-				_ = d.IsZero()
-				_ = d.Cmp(decimal.Zero)
-				_ = d.Add(decimal.One)
-				_ = d.Sub(decimal.One)
-				_ = d.Mul(decimal.Ten, decimal.RoundHalfEven)
-				_ = d.BigInt()
+	forEachOwnershipCase(t, func(t *testing.T, d Decimal, ref refDecimal) {
+		compact, fixed := ref.String(), ref.StringWithTrailingZeros()
+		rational := ref.rational()
+		integer := new(big.Int).Quo(rational.Num(), rational.Denom())
+		unit := refPowerOfTen(ref.prec)
+		wantSum := new(big.Int).Add(ref.i, unit)
+		wantDifference := new(big.Int).Sub(ref.i, unit)
+		wantProduct := new(big.Int).Mul(ref.i, big.NewInt(10))
+		runConcurrentWorkers(func(id int) {
+			for range 128 {
+				if d.String() != compact || d.StringWithTrailingZeros() != fixed ||
+					d.IntPart().Cmp(integer) != 0 || d.Cmp(Zero) != ref.i.Sign() ||
+					!matchesCoefficient(d, ref.i, ref.prec) {
+					t.Errorf("worker %d observed an incorrect read", id)
+					return
+				}
+				if !matchesCoefficient(d.Add(One), wantSum, ref.prec) ||
+					!matchesCoefficient(d.Sub(One), wantDifference, ref.prec) ||
+					!matchesCoefficient(d.Mul(Ten, RoundHalfEven), wantProduct, ref.prec) {
+					t.Errorf("worker %d observed an incorrect arithmetic result", id)
+					return
+				}
 			}
-		}()
-	}
-	wg.Wait()
+		})
+	})
 }
 
-// TestConcurrentOperationsOnSeparateValues verifies that arithmetic on
-// independently-constructed Decimal values produces the expected results
-// when executed concurrently.
+func matchesCoefficient(d Decimal, coefficient *big.Int, scale int) bool {
+	return !d.IsNil() && d.Precision() == scale && d.BigInt().Cmp(coefficient) == 0 &&
+		(d.big != nil) == (coefficient.BitLen() > 128)
+}
+
 func TestConcurrentOperationsOnSeparateValues(t *testing.T) {
-	const N = 64
-	const iters = 500
-
-	var wg sync.WaitGroup
-	errCh := make(chan error, N*iters)
-
-	for i := 0; i < N; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			base := decimal.NewFromInt(id + 1)
-			for j := 0; j < iters; j++ {
-				step := decimal.NewFromInt(j + 1)
-
+	forEachOwnershipCase(t, func(t *testing.T, _ Decimal, ref refDecimal) {
+		runConcurrentWorkers(func(id int) {
+			coefficient := new(big.Int).Add(ref.i, big.NewInt(int64(id)))
+			base := NewFromBigIntWithPrec(coefficient, ref.prec)
+			for i := range 128 {
+				stepCoeff := big.NewInt(int64(i + 1))
+				step := NewWithPrec(int64(i+1), ref.prec)
 				sum := base.Add(step)
-				expectedSum := decimal.NewFromInt(id + 1 + j + 1)
-				if sum.Cmp(expectedSum) != 0 {
-					errCh <- fmt.Errorf("goroutine %d iter %d: Add = %s, want %s",
-						id, j, sum.String(), expectedSum.String())
-					return
-				}
-
-				diff := sum.Sub(step)
-				if diff.Cmp(base) != 0 {
-					errCh <- fmt.Errorf("goroutine %d iter %d: Sub = %s, want %s",
-						id, j, diff.String(), base.String())
-					return
-				}
-
-				product := base.Mul(decimal.Ten, decimal.RoundHalfEven)
-				expectedProduct := decimal.NewFromInt((id + 1) * 10)
-				if product.Cmp(expectedProduct) != 0 {
-					errCh <- fmt.Errorf("goroutine %d iter %d: Mul = %s, want %s",
-						id, j, product.String(), expectedProduct.String())
-					return
-				}
-
-				// Make sure the base receiver was not mutated by the
-				// value-receiver arithmetic above.
-				expectedBase := decimal.NewFromInt(id + 1)
-				if base.Cmp(expectedBase) != 0 {
-					errCh <- fmt.Errorf("goroutine %d iter %d: base mutated to %s, want %s",
-						id, j, base.String(), expectedBase.String())
+				if !matchesCoefficient(sum, new(big.Int).Add(coefficient, stepCoeff), ref.prec) ||
+					!matchesCoefficient(sum.Sub(step), coefficient, ref.prec) ||
+					!matchesCoefficient(base.Mul(Ten, RoundHalfEven), new(big.Int).Mul(coefficient, big.NewInt(10)), ref.prec) ||
+					!matchesCoefficient(base, coefficient, ref.prec) ||
+					!matchesCoefficient(step, stepCoeff, ref.prec) {
+					t.Errorf("worker %d, iteration %d: wrong result or mutated operand", id, i)
 					return
 				}
 			}
-		}(i)
-	}
-	wg.Wait()
-	close(errCh)
-
-	for err := range errCh {
-		t.Error(err)
-	}
+		})
+	})
 }
 
-// TestBigIntReturnsCopy guards against regressions in BigInt()'s defensive copy.
-// Mutating the returned *big.Int must not be observable through the receiver's
-// String(), because the caller should only hold an independent copy.
 func TestBigIntReturnsCopy(t *testing.T) {
-	d := decimal.MustFromString("1234.56")
-	before := d.String()
-
-	got := d.BigInt()
-	got.Add(got, big.NewInt(999))
-
-	if after := d.String(); after != before {
-		t.Fatalf("BigInt() returned a shared pointer: String() went from %q to %q after mutating the returned big.Int",
-			before, after)
-	}
+	forEachOwnershipCase(t, func(t *testing.T, d Decimal, ref refDecimal) {
+		got := d.BigInt()
+		if got.Cmp(ref.i) != 0 {
+			t.Fatalf("BigInt = %s, want %s", got, ref.i)
+		}
+		got.Add(got, big.NewInt(999))
+	})
 }
 
-// TestBigRatReturnsCopy guards against regressions in BigRat()'s defensive
-// copy. Mutating the returned *big.Rat must not be observable through the
-// receiver's String().
 func TestBigRatReturnsCopy(t *testing.T) {
-	d := decimal.MustFromString("1234.56")
-	before := d.String()
-
-	got := d.BigRat()
-	// Mutate numerator and denominator in place.
-	got.Num().Add(got.Num(), big.NewInt(999))
-	got.Denom().Add(got.Denom(), big.NewInt(7))
-
-	if after := d.String(); after != before {
-		t.Fatalf("BigRat() returned a shared pointer: String() went from %q to %q after mutating the returned big.Rat",
-			before, after)
-	}
+	forEachOwnershipCase(t, func(t *testing.T, d Decimal, ref refDecimal) {
+		got := d.BigRat()
+		if want := ref.rational(); got.Cmp(want) != 0 {
+			t.Fatalf("BigRat = %s, want %s", got, want)
+		}
+		got.Num().Add(got.Num(), big.NewInt(999))
+		got.Denom().Add(got.Denom(), big.NewInt(7))
+	})
 }
 
-// TestConcurrentJSONMarshal exercises the read-only MarshalJSON path on a
-// single shared Decimal from many goroutines at once. All marshaled results
-// must be identical, and none of them may race against the others.
+func TestBigIntConstructorsCopyInput(t *testing.T) {
+	forEachOwnershipCase(t, func(t *testing.T, _ Decimal, ref refDecimal) {
+		coefficient := new(big.Int).Set(ref.i)
+		integer := NewFromBigInt(coefficient)
+		scaled := NewFromBigIntWithPrec(coefficient, ref.prec)
+		if coefficient.Cmp(ref.i) != 0 {
+			t.Fatal("constructor mutated the supplied coefficient")
+		}
+		// Modify the existing words as well as the sign in the input.
+		coefficient.Add(coefficient, big.NewInt(1)).Neg(coefficient)
+		assertReferenceState(t, "NewFromBigInt", integer, refFromBigInt(ref.i, 0))
+		assertReferenceState(t, "NewFromBigIntWithPrec", scaled, ref)
+	})
+}
+
 func TestConcurrentJSONMarshal(t *testing.T) {
-	d := decimal.MustFromString("987654321.0123456789")
-	want, err := d.MarshalJSON()
-	if err != nil {
-		t.Fatalf("MarshalJSON() baseline failed: %v", err)
-	}
-
-	const N = 64
-	const iters = 500
-
-	var wg sync.WaitGroup
-	errCh := make(chan error, N)
-
-	for i := 0; i < N; i++ {
-		wg.Add(1)
-		go func(id int) {
-			defer wg.Done()
-			for j := 0; j < iters; j++ {
+	forEachOwnershipCase(t, func(t *testing.T, d Decimal, ref refDecimal) {
+		want := strconv.Quote(ref.String())
+		runConcurrentWorkers(func(id int) {
+			for range 128 {
 				got, err := d.MarshalJSON()
-				if err != nil {
-					errCh <- fmt.Errorf("goroutine %d iter %d: MarshalJSON error: %v",
-						id, j, err)
-					return
-				}
-				if string(got) != string(want) {
-					errCh <- fmt.Errorf("goroutine %d iter %d: MarshalJSON = %s, want %s",
-						id, j, string(got), string(want))
+				if err != nil || string(got) != want {
+					t.Errorf("worker %d: MarshalJSON = %q, %v, want %q", id, got, err, want)
 					return
 				}
 			}
-		}(i)
-	}
-	wg.Wait()
-	close(errCh)
-
-	for err := range errCh {
-		t.Error(err)
-	}
+		})
+	})
 }

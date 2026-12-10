@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -390,4 +391,118 @@ func assertValidationTag(t *testing.T, err error, fieldName, tag string) {
 	}
 
 	t.Fatalf("expected validation error tag %s on field %s, got %v", tag, fieldName, validationErrs)
+}
+
+func TestDecimalValidatorRejectsNonDecimalFields(t *testing.T) {
+	validate := validator.New()
+	if err := RegisterGoPlaygroundValidator(validate); err != nil {
+		t.Fatal(err)
+	}
+	// Check both types with each registered rule, including rules that
+	// would accept their numeric value if implicit conversion were used.
+	for _, tag := range []string{
+		"decimal_required", "decimal_eq=1", "decimal_ne=0", "decimal_gt=0",
+		"decimal_gte=1", "decimal_lt=2", "decimal_lte=1", "decimal_between=0~2",
+		"decimal_positive", "decimal_negative", "decimal_nonzero", "decimal_max_precision=2",
+	} {
+		t.Run(tag, func(t *testing.T) {
+			for _, input := range []any{"1", 1} {
+				tagName, _, _ := strings.Cut(tag, "=")
+				assertValidationTag(t, validate.Var(input, tag), "", tagName)
+			}
+		})
+	}
+}
+
+func TestDecimalValidatorInvalidParameters(t *testing.T) {
+	validate := validator.New()
+	if err := RegisterGoPlaygroundValidator(validate); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ tag, why string }{
+		{"decimal_eq=abc", "invalid decimal validator parameter"},
+		{"decimal_between=1", "invalid decimal_between parameter"},
+		{"decimal_between=0~1~2", "invalid decimal_between parameter"},
+		{"decimal_between=abc~1", "invalid decimal validator parameter"},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			for _, in := range []struct {
+				value Decimal
+				want  refDecimal
+			}{
+				{Decimal{}, refDecimal{}},
+				{NewWithPrec(50, 2), refNew(50, 2)},
+			} {
+				got := capturePanic(func() { _ = validateDecimalStructField(validate, in.value, tc.tag) })
+				msg, ok := got.(string)
+				if !ok || !strings.Contains(msg, tc.why) {
+					t.Fatalf("IsNil=%v: panic=%v, want %q", in.value.IsNil(), got, tc.why)
+				}
+				assertReferenceState(t, "validation input", in.value, in.want)
+			}
+		})
+	}
+}
+
+func TestDecimalValidatorDefaultZero(t *testing.T) {
+	validate := validator.New()
+	if err := RegisterGoPlaygroundValidator(validate); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		tag    string
+		passes bool
+	}{
+		{"decimal_eq=0", true},
+		{"decimal_eq=1", false},
+		{"decimal_ne=0", false},
+		{"decimal_ne=1", true},
+		{"decimal_gt=-1", true},
+		{"decimal_gt=0", false},
+		{"decimal_gte=0", true},
+		{"decimal_lt=1", true},
+		{"decimal_lt=0", false},
+		{"decimal_lte=0", true},
+		{"decimal_between=-1~1", true},
+		{"decimal_between=0~0", true},
+		{"decimal_between=1~2", false},
+		{"decimal_positive", false},
+		{"decimal_negative", false},
+		{"decimal_nonzero", false},
+		{"decimal_max_precision=0", true},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			for _, in := range []struct {
+				value Decimal
+				want  refDecimal
+			}{
+				{Decimal{}, refDecimal{}},
+				{New(0), refNew(0, 0)},
+			} {
+				err := validateDecimalStructField(validate, in.value, tc.tag)
+				if tc.passes {
+					if err != nil {
+						t.Fatalf("IsNil=%v: unexpected error %v", in.value.IsNil(), err)
+					}
+				} else {
+					tagName, _, _ := strings.Cut(tc.tag, "=")
+					assertValidationTag(t, err, "Amount", tagName)
+				}
+				assertReferenceState(t, "validation input", in.value, in.want)
+			}
+		})
+	}
+}
+
+// The validator dispatches struct rules by field. A bare Decimal supplied to
+// Var follows its struct handling and does not exercise these field rules.
+func validateDecimalStructField(v *validator.Validate, d Decimal, tag string) error {
+	typ := reflect.StructOf([]reflect.StructField{{
+		Name: "Amount",
+		Type: reflect.TypeFor[Decimal](),
+		Tag:  reflect.StructTag(`validate:"` + tag + `"`),
+	}})
+	request := reflect.New(typ).Elem()
+	request.Field(0).Set(reflect.ValueOf(d))
+	return v.Struct(request.Interface())
 }

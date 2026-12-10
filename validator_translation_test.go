@@ -159,6 +159,24 @@ func TestTranslateGoPlaygroundValidationErrors(t *testing.T) {
 			t.Fatalf("messages = %v, want [boom]", messages)
 		}
 	})
+	t.Run("without translator", func(t *testing.T) {
+		v := validator.New()
+		if err := RegisterGoPlaygroundValidator(v); err != nil {
+			t.Fatal(err)
+		}
+		err := v.Struct(struct {
+			Missing  Decimal `validate:"decimal_required"`
+			Negative Decimal `validate:"decimal_positive"`
+		}{Negative: New(-1)})
+		fields, ok := err.(validator.ValidationErrors)
+		if !ok || len(fields) != 2 {
+			t.Fatalf("expected two field errors, got %v", err)
+		}
+		want := []string{fields[0].Error(), fields[1].Error()}
+		if got := TranslateGoPlaygroundValidationErrors(err, nil); !reflect.DeepEqual(got, want) {
+			t.Fatalf("messages=%v, want %v", got, want)
+		}
+	})
 }
 
 func TestRegisterGoPlaygroundValidatorTranslations_MoreLocales(t *testing.T) {

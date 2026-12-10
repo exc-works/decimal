@@ -194,6 +194,14 @@ zero: the value is zero but IsNil changes from true to false. That behavior is
 intentional. NullDecimal uses a named Decimal field and does not acquire its
 Binary methods through promotion.
 
+## Validator
+
+Decimal numeric validation tags evaluate an uninitialized `Decimal{}` as
+the default numerical value zero at scale 0. This applies to comparisons,
+inclusive ranges, sign and nonzero checks, and maximum scale. Validation
+preserves the field's initialization state. The `decimal_required` rule checks
+presence and accepts initialized zero.
+
 ## Formatting
 
 Formatting does not mutate the Decimal. String emits compact decimal text

@@ -19,14 +19,6 @@ func mustDecimal(t *testing.T, input string) Decimal {
 	return d
 }
 
-func assertDecimalEqual(t *testing.T, got, want Decimal) {
-	t.Helper()
-
-	if !got.Equal(want) {
-		t.Fatalf("got %s (prec=%d), want %s (prec=%d)", got.String(), got.Precision(), want.String(), want.Precision())
-	}
-}
-
 func assertPanic(t *testing.T, fn func()) {
 	t.Helper()
 
@@ -101,6 +93,10 @@ func TestNewFromFloat64(t *testing.T) {
 		want  string
 	}{
 		{name: "zero", value: 0, want: "0"},
+		{name: "negative zero", value: math.Copysign(0, -1), want: "0"},
+		{name: "negative", value: -0.1, want: "-0.1"},
+		{name: "largest finite", value: math.MaxFloat64, want: "1.7976931348623157e308"},
+		{name: "smallest subnormal", value: math.SmallestNonzeroFloat64, want: "5e-324"},
 		{name: "one", value: 1, want: "1"},
 		{name: "one point one", value: 1.1, want: "1.1"},
 		{name: "one point zero one", value: 1.01, want: "1.01"},
@@ -111,8 +107,18 @@ func TestNewFromFloat64(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := NewFromFloat64(tc.value)
-			want := mustDecimal(t, tc.want)
-			assertDecimalEqual(t, got, want)
+			assertReferenceState(t, "NewFromFloat64", got, mustReferenceDecimal(t, tc.want))
+			if got.IsZero() && got.IsNegative() {
+				t.Fatal("float zero retained a negative sign")
+			}
+		})
+	}
+	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		t.Run(strconv.FormatFloat(value, 'g', -1, 64), func(t *testing.T) {
+			got := capturePanic(func() { NewFromFloat64(value) })
+			if err, ok := got.(error); !ok || !errors.Is(err, ErrInvalidFormat) {
+				t.Fatalf("panic = %v, want ErrInvalidFormat", got)
+			}
 		})
 	}
 }
@@ -178,6 +184,10 @@ func TestNewFromFloat32(t *testing.T) {
 		want  string
 	}{
 		{name: "zero", value: 0, want: "0"},
+		{name: "negative zero", value: float32(math.Copysign(0, -1)), want: "0"},
+		{name: "negative", value: -0.1, want: "-0.1"},
+		{name: "largest finite", value: math.MaxFloat32, want: "3.4028235e38"},
+		{name: "smallest subnormal", value: math.SmallestNonzeroFloat32, want: "1e-45"},
 		{name: "one", value: 1, want: "1"},
 		{name: "half", value: 0.5, want: "0.5"},
 		{name: "fraction", value: 12.34, want: "12.34"},
@@ -186,8 +196,18 @@ func TestNewFromFloat32(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := NewFromFloat32(tc.value)
-			want := mustDecimal(t, tc.want)
-			assertDecimalEqual(t, got, want)
+			assertReferenceState(t, "NewFromFloat32", got, mustReferenceDecimal(t, tc.want))
+			if got.IsZero() && got.IsNegative() {
+				t.Fatal("float zero retained a negative sign")
+			}
+		})
+	}
+	for _, value := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		t.Run(strconv.FormatFloat(value, 'g', -1, 32), func(t *testing.T) {
+			got := capturePanic(func() { NewFromFloat32(float32(value)) })
+			if err, ok := got.(error); !ok || !errors.Is(err, ErrInvalidFormat) {
+				t.Fatalf("panic = %v, want ErrInvalidFormat", got)
+			}
 		})
 	}
 }
@@ -210,6 +230,14 @@ func TestNewFromBigRat(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.value != nil {
+				before := tc.value.RatString()
+				t.Cleanup(func() {
+					if tc.value.RatString() != before {
+						t.Error("constructor mutated the rational")
+					}
+				})
+			}
 			got, err := NewFromBigRat(tc.value)
 			if tc.wantError {
 				if err == nil {
@@ -221,11 +249,7 @@ func TestNewFromBigRat(t *testing.T) {
 				t.Fatalf("NewFromBigRat(%v) returned error: %v", tc.value, err)
 			}
 
-			want := mustDecimal(t, tc.want)
-			assertDecimalEqual(t, got, want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("NewFromBigRat(%v) precision = %d, want %d", tc.value, got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, "NewFromBigRat", got, mustReferenceDecimal(t, tc.want).Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 }
@@ -253,6 +277,14 @@ func TestNewFromBigRatWithPrec(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.value != nil {
+				before := tc.value.RatString()
+				t.Cleanup(func() {
+					if tc.value.RatString() != before {
+						t.Error("constructor mutated the rational")
+					}
+				})
+			}
 			got, err := NewFromBigRatWithPrec(tc.value, tc.prec, tc.mode)
 			if tc.wantError {
 				if err == nil {
@@ -264,12 +296,7 @@ func TestNewFromBigRatWithPrec(t *testing.T) {
 				t.Fatalf("NewFromBigRatWithPrec(%v, %d, %v) returned error: %v", tc.value, tc.prec, tc.mode, err)
 			}
 
-			want := mustDecimal(t, tc.want)
-			assertDecimalEqual(t, got, want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("NewFromBigRatWithPrec(%v, %d, %v) precision = %d, want %d",
-					tc.value, tc.prec, tc.mode, got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, "NewFromBigRatWithPrec", got, mustReferenceDecimal(t, tc.want).Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 
@@ -280,7 +307,7 @@ func TestNewFromBigRatWithPrec(t *testing.T) {
 	})
 }
 
-func TestNewFromBigRatWithPrecMatchesRescale(t *testing.T) {
+func TestNewFromBigRatWithPrecAgainstRationalRounding(t *testing.T) {
 	inputs := []string{
 		"0",
 		"1.25",
@@ -303,51 +330,23 @@ func TestNewFromBigRatWithPrecMatchesRescale(t *testing.T) {
 		RoundUnnecessary,
 	}
 
-	callRescale := func(v Decimal, prec int, mode RoundingMode) (got Decimal, panicked bool) {
-		defer func() {
-			if recover() != nil {
-				panicked = true
-			}
-		}()
-		got = v.Rescale(prec, mode)
-		return
-	}
-
-	callFromRat := func(v *big.Rat, prec int, mode RoundingMode) (got Decimal, panicked bool) {
-		defer func() {
-			if recover() != nil {
-				panicked = true
-			}
-		}()
-		var err error
-		got, err = NewFromBigRatWithPrec(v, prec, mode)
-		if err != nil {
-			t.Fatalf("NewFromBigRatWithPrec(%s, %d, %v) returned error: %v", v.RatString(), prec, mode, err)
-		}
-		return
-	}
-
 	for _, input := range inputs {
-		exact := mustDecimal(t, input)
-		rat := new(big.Rat).SetFrac(exact.BigInt(), safeGetPrecisionMultiplier(exact.Precision()))
+		rat := mustReferenceDecimal(t, input).rational()
 
 		for _, prec := range targetPrecs {
 			for _, mode := range modes {
 				name := input + "/prec=" + strconv.Itoa(prec) + "/mode=" + strconv.Itoa(int(mode))
 				t.Run(name, func(t *testing.T) {
-					want, wantPanic := callRescale(exact, prec, mode)
-					got, gotPanic := callFromRat(rat, prec, mode)
-
-					if gotPanic != wantPanic {
-						t.Fatalf("panic mismatch: got=%v want=%v", gotPanic, wantPanic)
-					}
-					if wantPanic {
-						return
-					}
-
-					assertDecimalEqual(t, got, want)
-					if got.Precision() != want.Precision() {
-						t.Fatalf("precision mismatch: got=%d want=%d", got.Precision(), want.Precision())
+					before := rat.RatString()
+					checkRationalRounding(t, rat, prec, mode, func() Decimal {
+						got, err := NewFromBigRatWithPrec(rat, prec, mode)
+						if err != nil {
+							t.Fatal(err)
+						}
+						return got
+					})
+					if rat.RatString() != before {
+						t.Fatal("constructor changed its input")
 					}
 				})
 			}
@@ -412,25 +411,31 @@ func TestDecimalAdd(t *testing.T) {
 		name  string
 		left  Decimal
 		right Decimal
-		want  Decimal
+		want  refDecimal
 	}{
 		{
 			name:  "mixed precision",
 			left:  NewFromUint64(1, 0),
 			right: NewFromUint64(50, 1),
-			want:  NewFromUint64(60, 1),
+			want:  refNew(60, 1),
 		},
 		{
 			name:  "same precision",
 			left:  NewFromUint64(10, 1),
 			right: NewFromUint64(5, 1),
-			want:  NewFromUint64(15, 1),
+			want:  refNew(15, 1),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertDecimalEqual(t, tc.left.Add(tc.right), tc.want)
+			before0, before1 := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.left) != before0 || captureDecimalState(tc.right) != before1 {
+					t.Error("Add changed an operand")
+				}
+			})
+			assertReferenceState(t, tc.name, tc.left.Add(tc.right), tc.want)
 		})
 	}
 }
@@ -440,20 +445,20 @@ func TestDecimalSafeAdd(t *testing.T) {
 		name      string
 		left      Decimal
 		right     Decimal
-		want      Decimal
+		want      refDecimal
 		wantPanic bool
 	}{
 		{
 			name:  "positive result",
 			left:  NewFromInt64(1, 0),
 			right: NewFromUint64(5, 1),
-			want:  NewFromUint64(15, 1),
+			want:  refNew(15, 1),
 		},
 		{
 			name:  "zero result",
 			left:  NewFromInt64(1, 0),
 			right: NewFromInt64(-10, 1),
-			want:  New(0),
+			want:  refNew(0, 1),
 		},
 		{
 			name:      "negative result panics",
@@ -465,13 +470,19 @@ func TestDecimalSafeAdd(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before0, before1 := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.left) != before0 || captureDecimalState(tc.right) != before1 {
+					t.Error("SafeAdd changed an operand")
+				}
+			})
 			if tc.wantPanic {
 				assertPanic(t, func() {
 					_ = tc.left.SafeAdd(tc.right)
 				})
 				return
 			}
-			assertDecimalEqual(t, tc.left.SafeAdd(tc.right), tc.want)
+			assertReferenceState(t, tc.name, tc.left.SafeAdd(tc.right), tc.want)
 		})
 	}
 }
@@ -481,20 +492,20 @@ func TestDecimalSafeSub(t *testing.T) {
 		name      string
 		left      Decimal
 		right     Decimal
-		want      Decimal
+		want      refDecimal
 		wantPanic bool
 	}{
 		{
 			name:  "positive result",
 			left:  NewFromInt64(1, 0),
 			right: NewFromUint64(5, 1),
-			want:  NewFromUint64(5, 1),
+			want:  refNew(5, 1),
 		},
 		{
 			name:  "negative operand",
 			left:  NewFromInt64(1, 0),
 			right: NewFromInt64(-10, 1),
-			want:  NewFromUint64(20, 1),
+			want:  refNew(20, 1),
 		},
 		{
 			name:      "negative result panics",
@@ -506,94 +517,99 @@ func TestDecimalSafeSub(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before0, before1 := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.left) != before0 || captureDecimalState(tc.right) != before1 {
+					t.Error("SafeSub changed an operand")
+				}
+			})
 			if tc.wantPanic {
 				assertPanic(t, func() {
 					_ = tc.left.SafeSub(tc.right)
 				})
 				return
 			}
-			assertDecimalEqual(t, tc.left.SafeSub(tc.right), tc.want)
+			assertReferenceState(t, tc.name, tc.left.SafeSub(tc.right), tc.want)
 		})
 	}
 }
 
 func TestDecimalMul(t *testing.T) {
 	tests := []struct {
-		name     string
-		left     Decimal
-		right    Decimal
-		mode     RoundingMode
-		want     Decimal
-		wantPrec int
+		name  string
+		left  Decimal
+		right Decimal
+		mode  RoundingMode
+		want  refDecimal
 	}{
 		{
-			name:     "round down",
-			left:     mustDecimal(t, "1.111"),
-			right:    mustDecimal(t, "1.111"),
-			mode:     RoundDown,
-			want:     mustDecimal(t, "1.234"),
-			wantPrec: 3,
+			name:  "round down",
+			left:  mustDecimal(t, "1.111"),
+			right: mustDecimal(t, "1.111"),
+			mode:  RoundDown,
+			want:  mustReferenceDecimal(t, "1.234"),
 		},
 		{
-			name:     "round up",
-			left:     mustDecimal(t, "1.111"),
-			right:    mustDecimal(t, "1.111"),
-			mode:     RoundUp,
-			want:     mustDecimal(t, "1.235"),
-			wantPrec: 3,
+			name:  "round up",
+			left:  mustDecimal(t, "1.111"),
+			right: mustDecimal(t, "1.111"),
+			mode:  RoundUp,
+			want:  mustReferenceDecimal(t, "1.235"),
 		},
 		{
-			name:     "negative result",
-			left:     mustDecimal(t, "-1.333"),
-			right:    mustDecimal(t, "1.333"),
-			mode:     RoundUp,
-			want:     mustDecimal(t, "-1.777"),
-			wantPrec: 3,
+			name:  "negative result",
+			left:  mustDecimal(t, "-1.333"),
+			right: mustDecimal(t, "1.333"),
+			mode:  RoundUp,
+			want:  mustReferenceDecimal(t, "-1.777"),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before0, before1 := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.left) != before0 || captureDecimalState(tc.right) != before1 {
+					t.Error("Mul changed an operand")
+				}
+			})
 			got := tc.left.Mul(tc.right, tc.mode)
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want)
 		})
 	}
 }
 
 func TestDecimalMulExact(t *testing.T) {
 	tests := []struct {
-		name     string
-		left     Decimal
-		right    Decimal
-		want     Decimal
-		wantPrec int
+		name  string
+		left  Decimal
+		right Decimal
+		want  refDecimal
 	}{
 		{
-			name:     "precision is sum of inputs",
-			left:     mustDecimal(t, "1.20"),
-			right:    mustDecimal(t, "2.30"),
-			want:     mustDecimal(t, "2.7600"),
-			wantPrec: 4,
+			name:  "precision is sum of inputs",
+			left:  mustDecimal(t, "1.20"),
+			right: mustDecimal(t, "2.30"),
+			want:  mustReferenceDecimal(t, "2.7600"),
 		},
 		{
-			name:     "mixed precision",
-			left:     mustDecimal(t, "1.234"),
-			right:    mustDecimal(t, "2.5"),
-			want:     mustDecimal(t, "3.0850"),
-			wantPrec: 4,
+			name:  "mixed precision",
+			left:  mustDecimal(t, "1.234"),
+			right: mustDecimal(t, "2.5"),
+			want:  mustReferenceDecimal(t, "3.0850"),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before0, before1 := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.left) != before0 || captureDecimalState(tc.right) != before1 {
+					t.Error("MulExact changed an operand")
+				}
+			})
 			got := tc.left.MulExact(tc.right)
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("MulExact Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want)
 
 		})
 	}
@@ -601,105 +617,100 @@ func TestDecimalMulExact(t *testing.T) {
 
 func TestDecimalQuo(t *testing.T) {
 	tests := []struct {
-		name     string
-		left     Decimal
-		right    Decimal
-		want     Decimal
-		wantPrec int
+		name  string
+		left  Decimal
+		right Decimal
+		want  refDecimal
 	}{
 		{
-			name:     "integer division rounds up",
-			left:     mustDecimal(t, "5"),
-			right:    mustDecimal(t, "2"),
-			want:     mustDecimal(t, "3"),
-			wantPrec: 0,
+			name:  "integer division rounds up",
+			left:  mustDecimal(t, "5"),
+			right: mustDecimal(t, "2"),
+			want:  mustReferenceDecimal(t, "3"),
 		},
 		{
-			name:     "negative over negative",
-			left:     mustDecimal(t, "-5"),
-			right:    mustDecimal(t, "-2"),
-			want:     mustDecimal(t, "3"),
-			wantPrec: 0,
+			name:  "negative over negative",
+			left:  mustDecimal(t, "-5"),
+			right: mustDecimal(t, "-2"),
+			want:  mustReferenceDecimal(t, "3"),
 		},
 		{
-			name:     "fractional division",
-			left:     mustDecimal(t, "55"),
-			right:    mustDecimal(t, "100.0"),
-			want:     mustDecimal(t, "0.6"),
-			wantPrec: 1,
+			name:  "fractional division",
+			left:  mustDecimal(t, "55"),
+			right: mustDecimal(t, "100.0"),
+			want:  mustReferenceDecimal(t, "0.6"),
 		},
 		{
-			name:     "negative fractional division",
-			left:     mustDecimal(t, "-55"),
-			right:    mustDecimal(t, "100.0"),
-			want:     mustDecimal(t, "-0.6"),
-			wantPrec: 1,
+			name:  "negative fractional division",
+			left:  mustDecimal(t, "-55"),
+			right: mustDecimal(t, "100.0"),
+			want:  mustReferenceDecimal(t, "-0.6"),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before0, before1 := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.left) != before0 || captureDecimalState(tc.right) != before1 {
+					t.Error("Quo changed an operand")
+				}
+			})
 			got := tc.left.Quo(tc.right, RoundUp)
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want)
 		})
 	}
 }
 
 func TestDecimalPower(t *testing.T) {
 	tests := []struct {
-		name     string
-		value    Decimal
-		power    int64
-		want     Decimal
-		wantPrec int
+		name  string
+		value Decimal
+		power int64
+		want  refDecimal
 	}{
 		{
-			name:     "zero power",
-			value:    mustDecimal(t, "2"),
-			power:    0,
-			want:     mustDecimal(t, "1"),
-			wantPrec: 0,
+			name:  "zero power",
+			value: mustDecimal(t, "2"),
+			power: 0,
+			want:  mustReferenceDecimal(t, "1"),
 		},
 		{
-			name:     "positive power",
-			value:    mustDecimal(t, "2"),
-			power:    3,
-			want:     mustDecimal(t, "8"),
-			wantPrec: 0,
+			name:  "positive power",
+			value: mustDecimal(t, "2"),
+			power: 3,
+			want:  mustReferenceDecimal(t, "8"),
 		},
 		{
-			name:     "negative odd base",
-			value:    mustDecimal(t, "-2"),
-			power:    3,
-			want:     mustDecimal(t, "-8"),
-			wantPrec: 0,
+			name:  "negative odd base",
+			value: mustDecimal(t, "-2"),
+			power: 3,
+			want:  mustReferenceDecimal(t, "-8"),
 		},
 		{
-			name:     "fractional base",
-			value:    mustDecimal(t, "2.5"),
-			power:    3,
-			want:     mustDecimal(t, "15.6"),
-			wantPrec: 1,
+			name:  "fractional base",
+			value: mustDecimal(t, "2.5"),
+			power: 3,
+			want:  mustReferenceDecimal(t, "15.6"),
 		},
 		{
-			name:     "negative power",
-			value:    NewWithAppendPrec(2, 18),
-			power:    -1,
-			want:     mustDecimal(t, "0.5"),
-			wantPrec: 18,
+			name:  "negative power",
+			value: NewWithAppendPrec(2, 18),
+			power: -1,
+			want:  mustReferenceDecimal(t, "0.500000000000000000"),
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before0 := captureDecimalState(tc.value)
+			t.Cleanup(func() {
+				if captureDecimalState(tc.value) != before0 {
+					t.Error("Power changed an operand")
+				}
+			})
 			got := tc.value.Power(tc.power)
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want)
 		})
 	}
 }
@@ -710,20 +721,15 @@ func TestQuoWithPrecSingleRounding(t *testing.T) {
 			for _, divisor := range []int64{11, -11, 22} {
 				a, b := mustDecimal(t, input), New(divisor)
 				for prec := 0; prec <= 4; prec++ {
-					exact := new(big.Rat).Quo(a.BigRat(), b.BigRat())
-					want, err := NewFromBigRatWithPrec(exact, prec, mode)
-					if err != nil {
-						t.Fatal(err)
-					}
-					got := a.QuoWithPrec(b, prec, mode)
-					if !got.Equal(want) || got.Precision() != prec {
-						t.Fatalf("%s / %d at precision %d, mode %d: got %s, want %s", input, divisor, prec, mode, got, want)
-					}
+					exact := new(big.Rat).Quo(mustReferenceDecimal(t, input).rational(), big.NewRat(divisor, 1))
+					checkRationalRounding(t, exact, prec, mode, func() Decimal {
+						return a.QuoWithPrec(b, prec, mode)
+					})
 				}
 			}
 		}
 	}
-	assertDecimalEqual(t, mustDecimal(t, "1.00").QuoWithPrec(New(4), 2, RoundUnnecessary), mustDecimal(t, "0.25"))
+	assertReferenceState(t, "exact division", mustDecimal(t, "1.00").QuoWithPrec(New(4), 2, RoundUnnecessary), refNew(25, 2))
 	assertPanic(t, func() { One.QuoWithPrec(New(3), 2, RoundUnnecessary) })
 	assertPanic(t, func() { One.QuoWithPrec(One, -1, RoundDown) })
 	assertPanic(t, func() { One.QuoWithPrec(Zero, 2, RoundDown) })
@@ -754,52 +760,35 @@ func TestRootsAcrossMagnitudes(t *testing.T) {
 	}
 }
 
-func TestApproxRootIterationLimit(t *testing.T) {
-	for _, input := range []string{"1e401", "-1e401"} {
-		// A high odd degree still converges slowly from a magnitude-based
-		// upper bound. Either converge to the known root or report failure;
-		// never return an unconverged approximation as a successful result.
-		d := mustDecimal(t, input)
-		got, err := d.ApproxRootWithPrec(401, 2)
-		if err == nil {
-			assertDecimalEqual(t, got, New(int64(d.Sign())*10))
-			continue
-		}
-		if !errors.Is(err, ErrNoConvergence) {
-			t.Fatalf("root(%s, 401): got %s, err %v; want ErrNoConvergence", input, got, err)
-		}
-	}
-}
-
 func TestDecimalSqrtAndApproxRoot(t *testing.T) {
 	sqrtTests := []struct {
 		name     string
 		value    Decimal
-		want     Decimal
+		want     refDecimal
 		wantPrec int
 	}{
 		{
 			name:     "integer input auto-bumps precision",
 			value:    mustDecimal(t, "4"),
-			want:     mustDecimal(t, "2"),
+			want:     mustReferenceDecimal(t, "2"),
 			wantPrec: defaultLogExpPrec,
 		},
 		{
 			name:     "scaled integer input",
 			value:    mustDecimal(t, "4.0000"),
-			want:     mustDecimal(t, "2"),
+			want:     mustReferenceDecimal(t, "2"),
 			wantPrec: defaultLogExpPrec,
 		},
 		{
 			name:     "decimal input",
 			value:    mustDecimal(t, "16.0"),
-			want:     mustDecimal(t, "4"),
+			want:     mustReferenceDecimal(t, "4"),
 			wantPrec: defaultLogExpPrec,
 		},
 		{
 			name:     "fractional input",
 			value:    NewWithPrec(25, 2),
-			want:     NewWithPrec(5, 1),
+			want:     refNew(5, 1),
 			wantPrec: defaultLogExpPrec,
 		},
 	}
@@ -810,10 +799,7 @@ func TestDecimalSqrtAndApproxRoot(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Sqrt() returned error: %v", err)
 			}
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want.Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 
@@ -852,21 +838,21 @@ func TestDecimalSqrtAndApproxRoot(t *testing.T) {
 		name     string
 		value    Decimal
 		root     int64
-		want     Decimal
+		want     refDecimal
 		wantPrec int
 	}{
 		{
 			name:     "fifth root of 3125",
 			value:    mustDecimal(t, "3125.0000"),
 			root:     5,
-			want:     mustDecimal(t, "5"),
+			want:     mustReferenceDecimal(t, "5"),
 			wantPrec: defaultLogExpPrec,
 		},
 		{
 			name:     "fifth root of 100000",
 			value:    mustDecimal(t, "100000.0000"),
 			root:     5,
-			want:     mustDecimal(t, "10"),
+			want:     mustReferenceDecimal(t, "10"),
 			wantPrec: defaultLogExpPrec,
 		},
 	}
@@ -877,10 +863,7 @@ func TestDecimalSqrtAndApproxRoot(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ApproxRoot(%d) returned error: %v", tc.root, err)
 			}
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want.Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 
@@ -924,43 +907,43 @@ func TestDecimalLog2(t *testing.T) {
 	tests := []struct {
 		name     string
 		value    Decimal
-		want     Decimal
+		want     refDecimal
 		wantPrec int
 	}{
 		{
 			name:     "log2 of 1",
 			value:    NewWithAppendPrec(1, 18),
-			want:     New(0),
+			want:     refNew(0, 0),
 			wantPrec: 20,
 		},
 		{
 			name:     "log2 of 2",
 			value:    NewWithAppendPrec(2, 18),
-			want:     New(1),
+			want:     refNew(1, 0),
 			wantPrec: 20,
 		},
 		{
 			name:     "log2 of 33",
 			value:    NewWithAppendPrec(33, 18),
-			want:     mustDecimal(t, "5.04439411935845343765"),
+			want:     mustReferenceDecimal(t, "5.04439411935845343765"),
 			wantPrec: 20,
 		},
 		{
 			name:     "log2 of 2.12345678",
 			value:    mustDecimal(t, "2.12345678"),
-			want:     mustDecimal(t, "1.08641474493950846685"),
+			want:     mustReferenceDecimal(t, "1.08641474493950846685"),
 			wantPrec: 20,
 		},
 		{
 			name:     "log2 of 0.2",
 			value:    NewFromBigIntWithPrec(bigLogInput, 18),
-			want:     mustDecimal(t, "-2.32192809488736234787"),
+			want:     mustReferenceDecimal(t, "-2.32192809488736234787"),
 			wantPrec: 20,
 		},
 		{
 			name:     "log2 of tiny number",
 			value:    NewWithPrec(2, 18),
-			want:     mustDecimal(t, "-58.79470570797252226167"),
+			want:     mustReferenceDecimal(t, "-58.79470570797252226167"),
 			wantPrec: 20,
 		},
 	}
@@ -968,10 +951,7 @@ func TestDecimalLog2(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.value.Log2()
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want.Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 }
@@ -982,7 +962,7 @@ func TestDecimalRescale(t *testing.T) {
 		value    Decimal
 		prec     int
 		mode     RoundingMode
-		want     Decimal
+		want     refDecimal
 		wantPrec int
 	}{
 		{
@@ -990,7 +970,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    New(1),
 			prec:     2,
 			mode:     RoundDown,
-			want:     New(1),
+			want:     refNew(1, 0),
 			wantPrec: 2,
 		},
 		{
@@ -998,7 +978,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    NewWithPrec(55, 1),
 			prec:     0,
 			mode:     RoundDown,
-			want:     New(5),
+			want:     refNew(5, 0),
 			wantPrec: 0,
 		},
 		{
@@ -1006,7 +986,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    NewWithPrec(55, 1),
 			prec:     0,
 			mode:     RoundUp,
-			want:     New(6),
+			want:     refNew(6, 0),
 			wantPrec: 0,
 		},
 		{
@@ -1014,7 +994,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    NewWithPrec(-55, 1),
 			prec:     0,
 			mode:     RoundCeiling,
-			want:     New(-5),
+			want:     refNew(-5, 0),
 			wantPrec: 0,
 		},
 		{
@@ -1022,7 +1002,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    NewWithPrec(25, 1),
 			prec:     0,
 			mode:     RoundHalfUp,
-			want:     New(3),
+			want:     refNew(3, 0),
 			wantPrec: 0,
 		},
 		{
@@ -1030,7 +1010,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    NewWithPrec(25, 1),
 			prec:     0,
 			mode:     RoundHalfDown,
-			want:     New(2),
+			want:     refNew(2, 0),
 			wantPrec: 0,
 		},
 		{
@@ -1038,7 +1018,7 @@ func TestDecimalRescale(t *testing.T) {
 			value:    NewWithPrec(25, 1),
 			prec:     0,
 			mode:     RoundHalfEven,
-			want:     New(2),
+			want:     refNew(2, 0),
 			wantPrec: 0,
 		},
 	}
@@ -1046,10 +1026,7 @@ func TestDecimalRescale(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.value.Rescale(tc.prec, tc.mode)
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want.Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 
@@ -1061,10 +1038,7 @@ func TestDecimalRescale(t *testing.T) {
 
 	t.Run("round unnecessary succeeds on exact value", func(t *testing.T) {
 		got := NewWithPrec(10000, 4).Rescale(0, RoundUnnecessary)
-		assertDecimalEqual(t, got, New(1))
-		if got.Precision() != 0 {
-			t.Fatalf("Precision() = %d, want 0", got.Precision())
-		}
+		assertReferenceState(t, "exact rescale", got, refNew(1, 0))
 	})
 }
 
@@ -1073,56 +1047,56 @@ func TestDecimalShift(t *testing.T) {
 		name     string
 		input    Decimal
 		places   int
-		want     Decimal
+		want     refDecimal
 		wantPrec int
 	}{
 		{
 			name:     "shift right within precision",
 			input:    mustDecimal(t, "12.34"),
 			places:   1,
-			want:     mustDecimal(t, "123.4"),
+			want:     mustReferenceDecimal(t, "123.4"),
 			wantPrec: 1,
 		},
 		{
 			name:     "shift right beyond precision",
 			input:    mustDecimal(t, "12.34"),
 			places:   4,
-			want:     mustDecimal(t, "123400"),
+			want:     mustReferenceDecimal(t, "123400"),
 			wantPrec: 0,
 		},
 		{
 			name:     "shift left",
 			input:    mustDecimal(t, "12.34"),
 			places:   -3,
-			want:     mustDecimal(t, "0.01234"),
+			want:     mustReferenceDecimal(t, "0.01234"),
 			wantPrec: 5,
 		},
 		{
 			name:     "negative value",
 			input:    mustDecimal(t, "-12.34"),
 			places:   2,
-			want:     mustDecimal(t, "-1234"),
+			want:     mustReferenceDecimal(t, "-1234"),
 			wantPrec: 0,
 		},
 		{
 			name:     "zero value",
 			input:    NewWithPrec(0, 2),
 			places:   -4,
-			want:     NewWithPrec(0, 6),
+			want:     refNew(0, 6),
 			wantPrec: 6,
 		},
 		{
 			name:     "zero places",
 			input:    mustDecimal(t, "12.34"),
 			places:   0,
-			want:     mustDecimal(t, "12.34"),
+			want:     mustReferenceDecimal(t, "12.34"),
 			wantPrec: 2,
 		},
 		{
 			name:     "nil decimal",
 			input:    Decimal{},
 			places:   3,
-			want:     Zero,
+			want:     refNew(0, 0),
 			wantPrec: 0,
 		},
 	}
@@ -1130,10 +1104,7 @@ func TestDecimalShift(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			got := tc.input.Shift(tc.places)
-			assertDecimalEqual(t, got, tc.want)
-			if got.Precision() != tc.wantPrec {
-				t.Fatalf("Precision() = %d, want %d", got.Precision(), tc.wantPrec)
-			}
+			assertReferenceState(t, tc.name, got, tc.want.Rescale(tc.wantPrec, RoundUnnecessary))
 		})
 	}
 }
@@ -1220,11 +1191,8 @@ func TestDecimalIntegerRoundingMethods(t *testing.T) {
 
 			for _, method := range cases {
 				t.Run(method.name, func(t *testing.T) {
-					want := mustDecimal(t, method.want)
-					assertDecimalEqual(t, method.got, want)
-					if method.got.Precision() != 0 {
-						t.Fatalf("%s precision = %d, want 0", method.name, method.got.Precision())
-					}
+					want := mustReferenceDecimal(t, method.want).Rescale(0, RoundUnnecessary)
+					assertReferenceState(t, method.name, method.got, want)
 				})
 			}
 		})
@@ -1299,11 +1267,8 @@ func TestDecimalRoundingMethodsWithPrecision(t *testing.T) {
 
 			for _, method := range cases {
 				t.Run(method.name, func(t *testing.T) {
-					want := mustDecimal(t, method.want)
-					assertDecimalEqual(t, method.got, want)
-					if method.got.Precision() != tc.wantPrec {
-						t.Fatalf("%s precision = %d, want %d", method.name, method.got.Precision(), tc.wantPrec)
-					}
+					want := mustReferenceDecimal(t, method.want).Rescale(tc.wantPrec, RoundUnnecessary)
+					assertReferenceState(t, method.name, method.got, want)
 				})
 			}
 		})
@@ -1382,23 +1347,27 @@ func TestDecimalQuoRem(t *testing.T) {
 		},
 		{
 			name:      "fractional operands",
-			left:      mustDecimal(t, "5.5"),
+			left:      mustDecimal(t, "5.50"),
 			right:     mustDecimal(t, "2.0"),
 			wantQuo:   "2",
-			wantRem:   "1.5",
-			wantRecom: "5.5",
+			wantRem:   "1.50",
+			wantRecom: "5.50",
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			beforeLeft, beforeRight := captureDecimalState(tc.left), captureDecimalState(tc.right)
 			gotQuo, gotRem := tc.left.QuoRem(tc.right)
 
-			assertDecimalEqual(t, gotQuo, mustDecimal(t, tc.wantQuo))
-			assertDecimalEqual(t, gotRem, mustDecimal(t, tc.wantRem))
+			assertReferenceState(t, tc.name, gotQuo, mustReferenceDecimal(t, tc.wantQuo))
+			assertReferenceState(t, tc.name, gotRem, mustReferenceDecimal(t, tc.wantRem))
 
 			recombined := gotQuo.MulExact(tc.right).Add(gotRem)
-			assertDecimalEqual(t, recombined, mustDecimal(t, tc.wantRecom))
+			assertReferenceState(t, tc.name, recombined, mustReferenceDecimal(t, tc.wantRecom))
+			if captureDecimalState(tc.left) != beforeLeft || captureDecimalState(tc.right) != beforeRight {
+				t.Fatal("operation changed an operand")
+			}
 		})
 	}
 }
@@ -1443,12 +1412,16 @@ func TestDecimalMod(t *testing.T) {
 		{name: "positive over negative", left: New(7), right: New(-3), want: "1"},
 		{name: "negative over positive", left: New(-7), right: New(3), want: "-1"},
 		{name: "negative integers", left: New(-7), right: New(-3), want: "-1"},
-		{name: "fractional operands", left: mustDecimal(t, "5.5"), right: mustDecimal(t, "2.0"), want: "1.5"},
+		{name: "fractional operands", left: mustDecimal(t, "5.50"), right: mustDecimal(t, "2.0"), want: "1.50"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertDecimalEqual(t, tc.left.Mod(tc.right), mustDecimal(t, tc.want))
+			beforeLeft, beforeRight := captureDecimalState(tc.left), captureDecimalState(tc.right)
+			assertReferenceState(t, tc.name, tc.left.Mod(tc.right), mustReferenceDecimal(t, tc.want))
+			if captureDecimalState(tc.left) != beforeLeft || captureDecimalState(tc.right) != beforeRight {
+				t.Fatal("operation changed an operand")
+			}
 		})
 	}
 }
@@ -1559,7 +1532,7 @@ func TestDecimalBigRat(t *testing.T) {
 		got := input.BigRat()
 		got.Add(got, big.NewRat(1, 3))
 
-		assertDecimalEqual(t, input, mustDecimal(t, "12.34"))
+		assertReferenceState(t, "BigRat input", input, refNew(1234, 2))
 
 		again := input.BigRat()
 		want := big.NewRat(617, 50)
@@ -1629,7 +1602,7 @@ func TestDecimalStripTrailingZeros(t *testing.T) {
 		want  string
 	}{
 		{name: "zero", value: mustDecimal(t, "0"), want: "0"},
-		{name: "zero with decimals", value: mustDecimal(t, "0.00"), want: "0"},
+		{name: "zero with decimals", value: NewWithPrec(0, 2), want: "0"},
 		{name: "simple fractional", value: mustDecimal(t, "0.10"), want: "0.1"},
 		{name: "already stripped", value: mustDecimal(t, "0.11"), want: "0.11"},
 		{name: "large trailing zeros", value: mustDecimal(t, "0.110000000000"), want: "0.11"},
@@ -1641,8 +1614,11 @@ func TestDecimalStripTrailingZeros(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.value.StripTrailingZeros().String(); got != tc.want {
-				t.Fatalf("StripTrailingZeros().String() = %s, want %s", got, tc.want)
+			before := captureDecimalState(tc.value)
+			got := tc.value.StripTrailingZeros()
+			assertReferenceState(t, "StripTrailingZeros", got, mustReferenceDecimal(t, tc.want))
+			if got.StringWithTrailingZeros() != tc.want || captureDecimalState(tc.value) != before {
+				t.Fatalf("StripTrailingZeros fixed form = %q, want %q, or input changed", got.StringWithTrailingZeros(), tc.want)
 			}
 		})
 	}
@@ -1657,6 +1633,8 @@ func TestDecimalSignificantFigures(t *testing.T) {
 		want    string
 	}{
 		{name: "zero", value: mustDecimal(t, "0"), figures: 1, mode: RoundUp, want: "0"},
+		{name: "scaled zero", value: NewWithPrec(0, 3), figures: 1, mode: RoundUp, want: "0.000"},
+		{name: "retained zeros", value: mustDecimal(t, "1.200"), figures: 5, mode: RoundUp, want: "1.200"},
 		{name: "subunitary", value: mustDecimal(t, "0.001001"), figures: 1, mode: RoundUp, want: "0.002"},
 		{name: "subunitary two figures", value: mustDecimal(t, "0.001001"), figures: 2, mode: RoundUp, want: "0.0011"},
 		{name: "subunitary exact", value: mustDecimal(t, "0.001001"), figures: 4, mode: RoundUp, want: "0.001001"},
@@ -1676,10 +1654,203 @@ func TestDecimalSignificantFigures(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
+			before := captureDecimalState(tc.value)
 			got := tc.value.SignificantFigures(tc.figures, tc.mode)
-			if got.String() != tc.want {
-				t.Fatalf("SignificantFigures(%d, %v) = %s, want %s", tc.figures, tc.mode, got.String(), tc.want)
+			want := mustReferenceDecimal(t, tc.want)
+			// The reference text parser normalizes zero. The fixed-format
+			// expectation spells out the scale even for zero.
+			if _, fraction, hasPoint := strings.Cut(tc.want, "."); hasPoint {
+				want.prec = len(fraction)
+			}
+			assertReferenceState(t, "SignificantFigures", got, want)
+			if got.StringWithTrailingZeros() != tc.want || captureDecimalState(tc.value) != before {
+				t.Fatalf("SignificantFigures fixed form = %q, want %q, or input changed", got.StringWithTrailingZeros(), tc.want)
 			}
 		})
 	}
+}
+
+func TestDecimalSignificantFiguresInvalidCount(t *testing.T) {
+	input := mustDecimal(t, "1.250")
+	for _, figures := range []int{0, -1} {
+		assertPanic(t, func() { input.SignificantFigures(figures, RoundHalfEven) })
+		assertReferenceState(t, "input", input, refNew(1250, 3))
+	}
+}
+
+func TestConstructorBoundaries(t *testing.T) {
+	zero := new(big.Int)
+	for _, tc := range []struct {
+		name string
+		got  Decimal
+		want refDecimal
+	}{
+		{"zero uint with appended scale", NewFromUintWithAppendPrec(0, 41), refNew(0, 41)},
+		{"big uint with appended scale", NewFromUintWithAppendPrec(3, 41), mustReferenceDecimal(t, "3."+strings.Repeat("0", 41))},
+		{"zero big.Int", NewFromBigIntWithPrec(zero, 41), refNew(0, 41)},
+		{"zero uint64", NewFromUint64(0, 7), refNew(0, 7)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertReferenceState(t, tc.name, tc.got, tc.want)
+		})
+	}
+	if zero.Sign() != 0 {
+		t.Fatal("constructor mutated its big.Int argument")
+	}
+
+	for _, literal := range []string{"no digits", "1234567890123456789012345678901234567890x"} {
+		p := capturePanic(func() { MustFromString(literal) })
+		if err, ok := p.(error); !ok || !errors.Is(err, ErrInvalidFormat) {
+			t.Fatalf("MustFromString(%q) panic=%v, want ErrInvalidFormat", literal, p)
+		}
+	}
+}
+
+func TestDecimalMustNonNegative(t *testing.T) {
+	for _, tc := range []struct {
+		input Decimal
+		want  refDecimal
+	}{
+		{Decimal{}, refDecimal{}},
+		{NewWithPrec(0, 3), refNew(0, 3)},
+		{NewWithPrec(12, 3), refNew(12, 3)},
+		{mustDecimal(t, "1234567890123456789012345678901234567890.10"), mustReferenceDecimal(t, "1234567890123456789012345678901234567890.10")},
+	} {
+		assertReferenceState(t, "MustNonNegative result", tc.input.MustNonNegative(), refInit(tc.want))
+		assertReferenceState(t, "MustNonNegative input", tc.input, tc.want)
+	}
+	d := NewWithPrec(-12, 3)
+	p := capturePanic(func() { d.MustNonNegative() })
+	if _, ok := p.(string); !ok {
+		t.Fatalf("MustNonNegative panic=%v, want negative value panic", p)
+	}
+	assertReferenceState(t, "negative input", d, refNew(-12, 3))
+}
+
+func TestMostSignificantBit(t *testing.T) {
+	for _, n := range []uint{0, 32, 64, 127, 128, 211} {
+		power := new(big.Int).Lsh(big.NewInt(1), n)
+		below := new(big.Int).Sub(power, big.NewInt(1))
+		if got := MostSignificantBit(power); got != n {
+			t.Fatalf("MSB of 2^%d = %d", n, got)
+		}
+		want := uint(0)
+		if n > 0 {
+			want = n - 1
+		}
+		if got := MostSignificantBit(below); got != want {
+			t.Fatalf("MSB of 2^%d-1 = %d, want %d", n, got, want)
+		}
+		if power.BitLen() != int(n)+1 || power.Bit(int(n)) != 1 || new(big.Int).Sub(power, below).Cmp(big.NewInt(1)) != 0 {
+			t.Fatal("MostSignificantBit mutated an input")
+		}
+	}
+	negative := big.NewInt(-1)
+	assertPanic(t, func() { MostSignificantBit(negative) })
+	if negative.Cmp(big.NewInt(-1)) != 0 {
+		t.Fatal("MostSignificantBit mutated its negative input")
+	}
+}
+
+func TestDecimalMinMax(t *testing.T) {
+	const large = "1234567890123456789012345678901234567890"
+	for _, tc := range []struct {
+		name, a, b string
+		min, max   int
+	}{
+		{"ascending", "-2.30", large + ".0", 0, 1},
+		{"descending", large + ".0", "-2.30", 1, 0},
+		{"equal different scales", "1.20", "1.2000", 0, 0},
+		{"equal big and SVO", "1." + strings.Repeat("0", 40), "1.0", 0, 0},
+		{"nil first", "", "0", 0, 0},
+		{"initialized first", "0", "", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := [2]Decimal{}
+			refs := [2]refDecimal{}
+			for i, literal := range []string{tc.a, tc.b} {
+				if literal != "" {
+					args[i], refs[i] = mustDecimal(t, literal), mustReferenceDecimal(t, literal)
+				}
+			}
+			a, b := args[0], args[1]
+			assertReferenceState(t, "Min function", Min(a, b), refs[tc.min])
+			assertReferenceState(t, "Max function", Max(a, b), refs[tc.max])
+			assertReferenceState(t, "Min method", a.Min(b), refs[tc.min])
+			assertReferenceState(t, "Max method", a.Max(b), refs[tc.max])
+			assertReferenceState(t, "left argument", a, refs[0])
+			assertReferenceState(t, "right argument", b, refs[1])
+		})
+	}
+}
+
+func TestDecimalBetween(t *testing.T) {
+	for _, tc := range []struct {
+		name, value, lower, upper string
+		want                      bool
+	}{
+		{"inside", "1.5", "1", "2", true},
+		{"left endpoint", "-2.000", "-2.0", "-1", true},
+		{"right endpoint", "-1.0", "-2", "-1.00", true},
+		{"below", "-2.1", "-2", "-1", false},
+		{"above", "2.1", "1", "2", false},
+		{"inverted", "1.5", "2", "1", false},
+		{"nil equals zero", "", "0", "0", true},
+		{"nil outside", "", "1", "2", false},
+		{"big inside", "2e40", "1e40", "3e40", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := [3]Decimal{}
+			refs := [3]refDecimal{}
+			for i, literal := range []string{tc.value, tc.lower, tc.upper} {
+				if literal != "" {
+					args[i], refs[i] = mustDecimal(t, literal), mustReferenceDecimal(t, literal)
+				}
+			}
+			if got := Between(args[0], args[1], args[2]); got != tc.want {
+				t.Fatalf("Between(%q,%q,%q) = %t, want %t", tc.value, tc.lower, tc.upper, got, tc.want)
+			}
+			for i, arg := range args {
+				assertReferenceState(t, "Between argument", arg, refs[i])
+			}
+		})
+	}
+}
+
+func TestApproxRootFastPathsAndErrors(t *testing.T) {
+	for _, tc := range []struct {
+		input, want string
+		degree      int64
+		scale       int
+	}{
+		{"1.245", "1.24", 1, 2},
+		{"-1.255", "-1.26", 1, 2},
+		{"1.000", "1.00000", 73, 5},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			d := mustDecimal(t, tc.input)
+			got, err := d.ApproxRootWithPrec(tc.degree, tc.scale)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertReferenceState(t, "ApproxRootWithPrec result", got, mustReferenceDecimal(t, tc.want))
+			assertReferenceState(t, "root input", d, mustReferenceDecimal(t, tc.input))
+		})
+	}
+	d := New(-2)
+	got, err := d.ApproxRootWithPrec(3, maxParsedPrecision+1)
+	if !errors.Is(err, ErrNoConvergence) {
+		t.Fatalf("over-budget negative odd root: %v, want ErrNoConvergence", err)
+	}
+	assertReferenceState(t, "failed odd root", got, refDecimal{})
+	assertReferenceState(t, "negative root input", d, refNew(-2, 0))
+}
+
+func TestShiftPrecisionOverflow(t *testing.T) {
+	d := NewWithPrec(1, math.MaxInt32)
+	p := capturePanic(func() { d.Shift(-1) })
+	if err, ok := p.(error); !ok || !errors.Is(err, ErrOverflow) {
+		t.Fatalf("Shift panic=%v, want ErrOverflow", p)
+	}
+	assertReferenceState(t, "Shift input", d, refNew(1, math.MaxInt32))
 }

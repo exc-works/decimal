@@ -513,3 +513,37 @@ func TestDecodeHook_ErrorMessageType(t *testing.T) {
 		t.Fatalf("expected error to include type name decimal.weird, got %q", err.Error())
 	}
 }
+
+func TestDecodeHookNonNilDecimalPointers(t *testing.T) {
+	const literal = "-1234567890123456789012345678901234567890.0020"
+	input, want := MustFromString(literal), mustReferenceDecimal(t, literal)
+	got, err := callHook(decimalType, &input)
+	if d, ok := got.(Decimal); err != nil || !ok {
+		t.Fatalf("decode *Decimal to Decimal: got %T, err=%v", got, err)
+	} else {
+		assertReferenceState(t, "Decimal pointer result", d, want)
+	}
+
+	for _, tc := range []struct {
+		input any
+		valid bool
+	}{
+		{&input, true},
+		{&NullDecimal{Decimal: input, Valid: true}, true},
+		{&NullDecimal{Decimal: input, Valid: false}, false},
+	} {
+		got, err := callHook(nullDecimalType, tc.input)
+		n, ok := got.(NullDecimal)
+		if err != nil || !ok || n.Valid != tc.valid {
+			t.Fatalf("decode %T to NullDecimal: got %T, valid=%v, err=%v", tc.input, got, n.Valid, err)
+		}
+		assertReferenceState(t, "nullable pointer result", n.Decimal, want)
+		if source, ok := tc.input.(*NullDecimal); ok {
+			assertReferenceState(t, "nullable pointer input", source.Decimal, want)
+			if source.Valid != tc.valid {
+				t.Fatal("decode hook mutated source Valid")
+			}
+		}
+	}
+	assertReferenceState(t, "decimal pointer input", input, want)
+}

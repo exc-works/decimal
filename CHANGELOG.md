@@ -7,6 +7,16 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Decimal numeric validators treat an uninitialized `Decimal{}` as zero at
+  scale 0, including when checking inclusive ranges.
+
+### Fixed
+
+- `Remainder` avoids allocating a power of ten for heap-backed decimals when
+  the scale guarantees a zero integer part.
+
 ## [0.9.0] - 2026-12-09
 
 ### Changed

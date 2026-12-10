@@ -84,16 +84,24 @@ still require review.
 
 ## CI and local commands
 
-The existing Test job runs the complete unit, race, BSON and integration suites.
-It includes the deterministic strict tests. Dedicated Correctness jobs run the
-strict suite and reference regeneration on amd64 and 386; amd64 additionally
-runs each numerical fuzzer for 20 seconds with two workers. The 386 run covers
-fixed-width binary precision values before conversion to native int.
+The Test job runs the unit, race, BSON and integration suites. Its BSON-enabled
+statement coverage reports cover the full suite and `-run '^Test'` separately,
+with a 97.0% minimum for each. CI uploads the count profiles and function
+reports for inspection.
+
+The Correctness jobs run the strict suite and regenerate the must-succeed
+reference on amd64 and 386. The 386 job also executes the BSON-enabled unit
+suite, including `TestSVOBoundaryMatrix` and `TestU128AndU256BoundaryOps`, so the
+32-bit coefficient and binary precision paths run. The amd64 job runs each
+fuzzer for ten seconds with two workers. These fuzzers cover exact arithmetic
+rounding across the inline boundary, root midpoint rounding, limb arithmetic,
+SVO equivalence, and untrusted JSON, binary and decimal text.
 
 ```sh
 go test -count=1 -run 'Test(MustSucceed|Contract|MulWithPrec|DirectArithmetic|Independent)' ./...
-go test -run '^$' -fuzz '^FuzzArithmeticCorrectRounding$' -fuzztime=20s -parallel=2
-go test -run '^$' -fuzz '^FuzzRootCorrectRounding$' -fuzztime=20s -parallel=2
+go test -tags bson -count=1 -run '^Test' ./...
+go test -run '^$' -fuzz '^FuzzArithmeticCorrectRounding$' -fuzztime=10s -parallel=2
+go test -run '^$' -fuzz '^FuzzUnmarshalBinary$' -fuzztime=10s -parallel=2
 ```
 
 Fuzz inputs bound coefficient size, scale and degree for predictable CI work.

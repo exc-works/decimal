@@ -5,24 +5,6 @@ import (
 	"testing"
 )
 
-// smallEpsilon is the comparison tolerance used for approximate equality in
-// Log10/Ln/Exp tests. It corresponds to 10^-12, which comfortably sits above
-// the internal rounding noise of these iterative routines while still
-// catching regressions in convergence behaviour.
-func smallEpsilon(t *testing.T) Decimal {
-	t.Helper()
-	eps, err := NewFromString("0.000000000001")
-	if err != nil {
-		t.Fatalf("failed to parse epsilon: %v", err)
-	}
-	return eps
-}
-
-func approxEqual(t *testing.T, got, want Decimal) bool {
-	t.Helper()
-	return got.Sub(want).Abs().LT(smallEpsilon(t))
-}
-
 func TestDecimalLog10(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -45,10 +27,8 @@ func TestDecimalLog10(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Log10() returned error: %v", err)
 			}
-			want := mustDecimal(t, tc.want)
-			if !approxEqual(t, got, want) {
-				t.Fatalf("Log10(%s) = %s, want %s", tc.input, got.String(), tc.want)
-			}
+			assertReferenceState(t, "Log10", got, mustReferenceDecimal(t, tc.want).Rescale(18, RoundUnnecessary))
+			assertReferenceState(t, "Log10 input", d, mustReferenceDecimal(t, tc.input))
 		})
 	}
 
@@ -77,9 +57,7 @@ func TestDecimalLog10(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Log10() returned error: %v", err)
 		}
-		if !approxEqual(t, got, New(2)) {
-			t.Fatalf("Log10(100) = %s, want 2", got.String())
-		}
+		assertReferenceState(t, "Log10 default scale", got, mustReferenceDecimal(t, "2.00000000000000000000"))
 	})
 }
 
@@ -102,10 +80,8 @@ func TestDecimalLn(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Ln() returned error: %v", err)
 			}
-			want := mustDecimal(t, tc.want)
-			if !approxEqual(t, got, want) {
-				t.Fatalf("Ln(%s) = %s, want %s", tc.input, got.String(), tc.want)
-			}
+			assertReferenceState(t, "Ln", got, mustReferenceDecimal(t, tc.want).Rescale(18, RoundUnnecessary))
+			assertReferenceState(t, "Ln input", d, mustReferenceDecimal(t, tc.input))
 		})
 	}
 
@@ -115,9 +91,8 @@ func TestDecimalLn(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Ln(e) returned error: %v", err)
 		}
-		if !approxEqual(t, got, New(1)) {
-			t.Fatalf("Ln(e) = %s, want 1", got.String())
-		}
+		assertReferenceState(t, "Ln of finite e", got, mustReferenceDecimal(t, "1.00000000000000000000"))
+		assertReferenceState(t, "Ln input", e, mustReferenceDecimal(t, "2.718281828459045235360287471352662"))
 	})
 
 	t.Run("ln of 0 returns error", func(t *testing.T) {
@@ -151,8 +126,8 @@ func TestDecimalExp(t *testing.T) {
 		{"exp of 1", "1", "2.718281828459045235"},
 		{"exp of 2", "2", "7.389056098930650227"},
 		{"exp of -1", "-1", "0.367879441171442322"},
-		{"exp of 0.5", "0.5", "1.648721270700128146"},
-		{"exp of -2", "-2", "0.135335283236612691"},
+		{"exp of 0.5", "0.5", "1.648721270700128147"},
+		{"exp of -2", "-2", "0.135335283236612692"},
 	}
 
 	for _, tc := range tests {
@@ -162,10 +137,14 @@ func TestDecimalExp(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Exp() returned error: %v", err)
 			}
-			want := mustDecimal(t, tc.want)
-			if !approxEqual(t, got, want) {
-				t.Fatalf("Exp(%s) = %s, want %s", tc.input, got.String(), tc.want)
+			input := mustReferenceDecimal(t, tc.input)
+			want := mustReferenceDecimal(t, tc.want).Rescale(18, RoundUnnecessary)
+			certified := independentlyRoundedTranscendental(t, "exp", input.rational(), 18)
+			if certified.Cmp(want.i) != 0 {
+				t.Fatalf("expected coefficient %s, independent rounding gives %s", want.i, certified)
 			}
+			assertReferenceState(t, "Exp", got, want)
+			assertReferenceState(t, "Exp input", d, input)
 		})
 	}
 
@@ -174,9 +153,7 @@ func TestDecimalExp(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Exp() returned error: %v", err)
 		}
-		if !approxEqual(t, got, New(1)) {
-			t.Fatalf("Exp(0) = %s, want 1", got.String())
-		}
+		assertReferenceState(t, "Exp default scale", got, mustReferenceDecimal(t, "1.00000000000000000000"))
 	})
 }
 
@@ -204,9 +181,11 @@ func TestExpLnRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Exp() returned error: %v", err)
 			}
-			if !approxEqual(t, expOfLn, d) {
-				t.Fatalf("Exp(Ln(%s)) = %s, want %s", tc.input, expOfLn.String(), tc.input)
-			}
+			// The 25-place intermediate rounding cannot move any of
+			// these inputs near an 18-place midpoint.
+			want, _ := roundedRationalReference(mustReferenceDecimal(t, tc.input).rational(), 18, RoundHalfEven)
+			assertReferenceState(t, "Exp(Ln(x))", expOfLn, refFromBigInt(want, 18))
+			assertReferenceState(t, "round-trip input", d, mustReferenceDecimal(t, tc.input))
 		})
 	}
 
@@ -220,9 +199,8 @@ func TestExpLnRoundTrip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Ln() returned error: %v", err)
 		}
-		if !approxEqual(t, lnOfExp, two) {
-			t.Fatalf("Ln(Exp(2)) = %s, want 2", lnOfExp.String())
-		}
+		assertReferenceState(t, "Ln(Exp(2))", lnOfExp, mustReferenceDecimal(t, "2.000000000000000000"))
+		assertReferenceState(t, "round-trip input", two, refNew(2, 0))
 	})
 }
 
@@ -232,10 +210,8 @@ func TestLog10WithPrec_TinyPositive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Log10WithPrec(1e-50): unexpected error %v", err)
 	}
-	want := New(-50)
-	if !approxEqual(t, got, want) {
-		t.Fatalf("Log10(1e-50) = %s, want ~-50", got.String())
-	}
+	assertReferenceState(t, "Log10(1e-50)", got, mustReferenceDecimal(t, "-50.000000000000000000"))
+	assertReferenceState(t, "Log10 input", d, refNew(1, 50))
 }
 
 func TestLnWithPrec_TinyPositive(t *testing.T) {
@@ -244,10 +220,9 @@ func TestLnWithPrec_TinyPositive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LnWithPrec(1e-50): unexpected error %v", err)
 	}
-	want := MustFromString("-115.129254649702284200899572") // -50 * ln(10)
-	if got.Sub(want).Abs().GT(MustFromString("0.0001")) {
-		t.Fatalf("Ln(1e-50) = %s, want ~-115.129254", got.String())
-	}
+	// -50 * ln(10), rounded at scale 18.
+	assertReferenceState(t, "Ln(1e-50)", got, mustReferenceDecimal(t, "-115.129254649702284201"))
+	assertReferenceState(t, "Ln input", d, refNew(1, 50))
 }
 
 func TestLog10_NonPositive_StillErrors(t *testing.T) {
@@ -261,100 +236,46 @@ func TestLog10_NonPositive_StillErrors(t *testing.T) {
 	}
 }
 
-// TestMathConstantsSanity guards the high-precision mathematical constants
-// hardcoded in math.go against typos or truncation mistakes. Every assertion
-// exercises the constant through an independent iterative routine and
-// compares against a mathematical identity (Exp(ln(k)) == k,
-// Ln(10)/Ln(2) == log2(10), etc.). A failure here should NOT be silently
-// patched by editing the constant — human review is required.
+// Exercise the finite ln(2) literal at a scale below its last stored digit.
 func TestMathConstantsSanity(t *testing.T) {
-	// epsilon is chosen to be comfortably larger than the accumulated
-	// truncation error of the iterative Log2/Exp routines at workPrec while
-	// remaining many orders of magnitude tighter than a single-digit typo in
-	// a 70-decimal-digit literal. 1e-50 leaves ~20 digits of safety margin
-	// against the 70-digit ln2Literal.
-	const workPrec = 60
-	epsilon, err := NewFromString("1e-50")
-	if err != nil {
-		t.Fatalf("failed to parse epsilon: %v", err)
-	}
-
-	// Parse the ln2 literal directly so we verify the constant itself, not
-	// some derived value.
-	ln2, err := NewFromString(ln2Literal)
-	if err != nil {
-		t.Fatalf("failed to parse ln2Literal: %v", err)
-	}
-
-	t.Run("ln2 literal: Exp(ln2) == 2", func(t *testing.T) {
-		got, err := ln2.ExpWithPrec(workPrec)
+	const scale = 60
+	t.Run("finite ln(2) literal", func(t *testing.T) {
+		ln2 := MustFromString(ln2Literal)
+		ref := mustReferenceDecimal(t, ln2Literal)
+		got, err := ln2.ExpWithPrec(scale)
 		if err != nil {
-			t.Fatalf("Exp(ln2) returned error: %v", err)
+			t.Fatal(err)
 		}
-		diff := got.Sub(New(2)).Abs()
-		if diff.GTE(epsilon) {
-			t.Fatalf("Exp(ln2Literal) = %s, diff from 2 = %s, exceeds epsilon %s. "+
-				"Do NOT silently edit ln2Literal; verify the literal against an "+
-				"authoritative source first.",
-				got.String(), diff.String(), epsilon.String())
+		assertReferenceState(t, "Exp(ln2Literal)", got, refNew(2, 0).Rescale(scale, RoundUnnecessary))
+		assertReferenceState(t, "ln2Literal input", ln2, ref)
+
+		got, err = New(2).LnWithPrec(scale)
+		if err != nil {
+			t.Fatal(err)
 		}
+		assertReferenceState(t, "Ln(2)", got, ref.Rescale(scale, RoundHalfEven))
 	})
 
-	t.Run("cross-check: Ln(10)/Ln(2) == log2(10)", func(t *testing.T) {
-		// log2(10) to ~70 digits (independent reference from ln2Literal).
-		//   log2(10) = 3.32192809488736234787031942948939017586483139302458061...
-		log2Of10Ref, err := NewFromString(
-			"3.3219280948873623478703194294893901758648313930245806120547563958")
+	t.Run("compositions with guard digits", func(t *testing.T) {
+		// At these inputs, the ten extra working digits leave the exact
+		// composition well inside the final 60-place rounding cell.
+		const workScale = 70
+		ln10, err := New(10).LnWithPrec(workScale)
 		if err != nil {
-			t.Fatalf("failed to parse log2(10) reference: %v", err)
+			t.Fatal(err)
 		}
+		ln2, err := New(2).LnWithPrec(workScale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Independent log2(10) rounded to 60 places.
+		want := mustReferenceDecimal(t, "3.321928094887362347870319429489390175864831393024580612054756")
+		assertReferenceState(t, "Ln(10)/Ln(2)", ln10.QuoWithPrec(ln2, scale, RoundHalfEven), want)
 
-		ln10, err := New(10).LnWithPrec(workPrec)
+		exp, err := ln10.ExpWithPrec(scale)
 		if err != nil {
-			t.Fatalf("Ln(10) returned error: %v", err)
+			t.Fatal(err)
 		}
-		ln2Computed, err := New(2).LnWithPrec(workPrec)
-		if err != nil {
-			t.Fatalf("Ln(2) returned error: %v", err)
-		}
-		ratio := ln10.QuoWithPrec(ln2Computed, workPrec, RoundHalfEven)
-		diff := ratio.Sub(log2Of10Ref).Abs()
-		if diff.GTE(epsilon) {
-			t.Fatalf("Ln(10)/Ln(2) = %s, diff from log2(10) reference = %s, "+
-				"exceeds epsilon %s. This suggests a typo in ln2Literal.",
-				ratio.String(), diff.String(), epsilon.String())
-		}
-	})
-
-	t.Run("ln2 literal: Ln(2) rounds to ln2Literal", func(t *testing.T) {
-		// Runtime Ln(2) is independently computed with interval bounds; the
-		// finite reference literal is not used by the calculation.
-		ln2Computed, err := New(2).LnWithPrec(workPrec)
-		if err != nil {
-			t.Fatalf("Ln(2) returned error: %v", err)
-		}
-		diff := ln2Computed.Sub(ln2).Abs()
-		if diff.GTE(epsilon) {
-			t.Fatalf("Ln(2) computed = %s vs ln2Literal = %s, diff = %s, "+
-				"exceeds epsilon %s.",
-				ln2Computed.String(), ln2.String(), diff.String(),
-				epsilon.String())
-		}
-	})
-
-	t.Run("Exp(Ln(10)) == 10", func(t *testing.T) {
-		ln10, err := New(10).LnWithPrec(workPrec)
-		if err != nil {
-			t.Fatalf("Ln(10) returned error: %v", err)
-		}
-		got, err := ln10.ExpWithPrec(workPrec)
-		if err != nil {
-			t.Fatalf("Exp(Ln(10)) returned error: %v", err)
-		}
-		diff := got.Sub(New(10)).Abs()
-		if diff.GTE(epsilon) {
-			t.Fatalf("Exp(Ln(10)) = %s, diff from 10 = %s, exceeds epsilon %s.",
-				got.String(), diff.String(), epsilon.String())
-		}
+		assertReferenceState(t, "Exp(Ln(10))", exp, refNew(10, 0).Rescale(scale, RoundUnnecessary))
 	})
 }

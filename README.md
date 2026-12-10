@@ -316,7 +316,9 @@ if err := c.ShouldBindQuery(&req); err != nil {
 
 ### Validator
 
-- Use `decimal_required` to require Decimal field presence
+- Numeric rules treat an uninitialized `Decimal{}` as zero with scale 0.
+  For example, it passes `decimal_between=-1~1` and fails `decimal_positive`.
+- Use `decimal_required` to require an explicitly initialized Decimal field.
 - Built-in `omitempty` can be used as usual
 - Decimal numeric comparison tags:
   `decimal_eq`, `decimal_ne`, `decimal_gt`, `decimal_gte`, `decimal_lt`, `decimal_lte`,

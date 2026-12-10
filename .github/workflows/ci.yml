@@ -56,8 +56,31 @@ jobs:
       - name: Test with race detector
         run: go test -race ./...
 
-      - name: Coverage
-        run: go test -cover ./...
+      - name: Coverage with BSON
+        run: |
+          coverage_dir="$RUNNER_TEMP/decimal-coverage"
+          mkdir -p "$coverage_dir"
+          go test -tags bson -covermode=count -coverprofile="$coverage_dir/cov_all.out" ./...
+          go test -tags bson -run '^Test' -covermode=count -coverprofile="$coverage_dir/cov_unit.out" ./...
+          for suite in all unit; do
+            report="$coverage_dir/cov_${suite}.txt"
+            go tool cover -func="$coverage_dir/cov_${suite}.out" > "$report"
+            total=$(awk '$1 == "total:" {sub(/%$/, "", $NF); print $NF}' "$report")
+            echo "$suite statement coverage: ${total}%"
+            awk -v total="$total" 'BEGIN {
+              if (total < 97.0) {
+                printf "Expected at least 97.0%% coverage, got %s%%\n", total
+                exit 1
+              }
+            }'
+          done
+
+      - name: Upload coverage reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: decimal-coverage
+          path: ${{ runner.temp }}/decimal-coverage/
 
       - name: Vet BSON support
         run: go vet -tags bson ./...
@@ -115,10 +138,22 @@ jobs:
       - name: Independent numerical and state contracts
         run: go test -count=1 -run 'Test(MustSucceed|Contract|MulWithPrec|DirectArithmetic|Independent)' ./...
 
-      - name: Fuzz exact arithmetic rounding
-        if: matrix.arch == 'amd64'
-        run: go test -run '^$' -fuzz '^FuzzArithmeticCorrectRounding$' -fuzztime=20s -parallel=2
+      - name: Run BSON and standard unit tests, including the SVO boundary matrices
+        if: matrix.arch == '386'
+        run: go test -tags bson -count=1 -run '^Test' ./...
 
-      - name: Fuzz root midpoint correctness
+      - name: Fuzz arithmetic, representations, and codecs
         if: matrix.arch == 'amd64'
-        run: go test -run '^$' -fuzz '^FuzzRootCorrectRounding$' -fuzztime=20s -parallel=2
+        run: |
+          for fuzz in \
+            FuzzArithmeticCorrectRounding \
+            FuzzRootCorrectRounding \
+            FuzzU128AndU256Ops \
+            FuzzSVOArithmeticEquivalence \
+            FuzzSVOStringAndBinaryEquivalence \
+            FuzzUnmarshalJSON \
+            FuzzUnmarshalBinary \
+            FuzzDecimalParseAndFormat
+          do
+            go test -run '^$' -fuzz "^${fuzz}$" -fuzztime=10s -parallel=2
+          done
