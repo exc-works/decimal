@@ -552,6 +552,30 @@ certified numerical references, bounded property fuzzing, and a versioned
 must-succeed corpus. They run alongside the complete race, BSON and framework
 integration suites. Passing samples is evidence, not a proof for every input.
 
+## Benchmarks
+
+Median ns/op from five 150 ms samples on Apple M6 (darwin/arm64), Go 1.27.4,
+with `GOMAXPROCS=1`. The money workload uses `1234.565` and `-3.1275`.
+Measurements include the parser and large-coefficient arithmetic optimizations
+made after v0.9.0. Bold marks the lowest median time for each operation.
+
+| Operation | exc-works | shopspring | apd | govalues | udecimal |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parse | 10.47 | 27.58 | 48.14 | 12.49 | **7.84** |
+| Format | 14.52 | 43.84 | 15.65 | **10.82** | 15.30 |
+| Add | 3.04 | 30.35 | 14.79 | **2.90** | 5.71 |
+| Subtract | **2.83** | 29.23 | 15.56 | 3.94 | 4.20 |
+| Exact multiply | **2.23** | 22.96 | 10.97 | 2.66 | 4.09 |
+| Half-even round to 2 places | 5.50 | 83.60 | 45.44 | **1.52** | 3.06 |
+| Divide 4 by 7 to 12 places | **6.65** | 81.75 | 41.90 | 186.00 | 12.73 |
+
+In these cases, exc-works allocates once per format call and zero times for
+the other listed operations. In the 64-digit coefficient workload, exc-works
+and shopspring each allocate twice per addition, subtraction, and exact
+multiplication.
+
+See the [full results, allocation counts, library versions, and rerun command](docs/comparison-benchmarks.md).
+
 ## Release and Versioning
 
 - Semantic Versioning: <https://semver.org/>

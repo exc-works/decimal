@@ -30,6 +30,7 @@ jobs:
           cache-dependency-path: |
             go.sum
             integration/mapstructure/go.sum
+            benchmarks/go.sum
 
       - name: Show Go version
         run: go version
@@ -39,7 +40,7 @@ jobs:
 
       - name: Check formatting
         run: |
-          unformatted=$(gofmt -l ./*.go ./integration/mapstructure/*.go)
+          unformatted=$(gofmt -l ./*.go ./integration/mapstructure/*.go ./benchmarks/*.go)
           if [ -n "$unformatted" ]; then
             echo "These files are not gofmt-ed:"
             echo "$unformatted"
@@ -71,6 +72,16 @@ jobs:
       - name: Test mapstructure integration with race detector
         working-directory: integration/mapstructure
         run: go test -race ./...
+
+      - name: Vet benchmark module
+        working-directory: benchmarks
+        run: go vet -mod=readonly ./...
+
+      - name: Build and check benchmark cases
+        working-directory: benchmarks
+        run: |
+          go test -mod=readonly -c -o "$RUNNER_TEMP/decimal-benchmarks.test"
+          "$RUNNER_TEMP/decimal-benchmarks.test" -test.run '^$' -test.bench '^BenchmarkCompare(Division)?$' -test.benchtime=1x
 
   correctness:
     name: Correctness (${{ matrix.arch }})

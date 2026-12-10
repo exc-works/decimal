@@ -99,6 +99,32 @@ func (d Decimal) borrowBigInt(scratch *big.Int) *big.Int {
 	return setU128BigInt(scratch, d.lo, d.hi, d.meta&flagBit != 0)
 }
 
+func (d Decimal) inlineCoefficientInt64() (int64, bool) {
+	if d.big != nil || d.hi != 0 || d.lo > stdmath.MaxInt64 {
+		return 0, false
+	}
+	coefficient := int64(d.lo)
+	if d.meta&flagBit != 0 {
+		coefficient = -coefficient
+	}
+	return coefficient, true
+}
+
+// mulCoefficient multiplies the unscaled coefficient by factor into dst.
+func (d Decimal) mulCoefficient(dst, factor *big.Int) {
+	if d.big != nil {
+		dst.Mul(factor, d.big)
+		return
+	}
+	if coefficient, ok := d.inlineCoefficientInt64(); ok {
+		// The short-lived operand from big.NewInt can stay on the stack.
+		dst.Mul(factor, big.NewInt(coefficient))
+		return
+	}
+	var scratch big.Int
+	dst.Mul(factor, d.borrowBigInt(&scratch))
+}
+
 func safeGetPrecisionMultiplier(prec int) *big.Int {
 	if prec < 0 {
 		panic(fmt.Errorf("negative precision: %w", ErrInvalidPrecision))
@@ -305,9 +331,15 @@ func NewFromString(str string) (d Decimal, err error) {
 		return Decimal{}, fmt.Errorf("decimal string cannot be empty: %w", ErrInvalidFormat)
 	}
 
-	// Parse scientific notation first
+	// Find the ASCII exponent marker without a general character-set search.
 	var expOffset int64 = 0
-	eIndex := strings.IndexAny(str, "Ee")
+	eIndex := -1
+	for i := 0; i < len(str); i++ {
+		if c := str[i]; c == 'e' || c == 'E' {
+			eIndex = i
+			break
+		}
+	}
 	if eIndex != -1 {
 		// Parse the exponent
 		expStr := str[eIndex+1:]
@@ -357,49 +389,9 @@ func NewFromString(str string) (d Decimal, err error) {
 		intPart = str
 	}
 
-	// Validate all digits and accumulate into u128 simultaneously.
-	const maxMul10Safe = (stdmath.MaxUint64 - 9) / 10
-	var mag u128
-	overflow := false
-	for i := 0; i < len(intPart); i++ {
-		c := intPart[i]
-		if c < '0' || c > '9' {
-			return Decimal{}, fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
-		}
-		if !overflow {
-			digit := uint64(c - '0')
-			if mag.hi == 0 && mag.lo <= maxMul10Safe {
-				mag.lo = mag.lo*10 + digit
-			} else {
-				m, ov := u128Mul64(mag, 10)
-				m, carry := u128Add(m, u128{lo: digit})
-				if ov || carry != 0 {
-					overflow = true
-				} else {
-					mag = m
-				}
-			}
-		}
-	}
-	for i := 0; i < len(fracPart); i++ {
-		c := fracPart[i]
-		if c < '0' || c > '9' {
-			return Decimal{}, fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
-		}
-		if !overflow {
-			digit := uint64(c - '0')
-			if mag.hi == 0 && mag.lo <= maxMul10Safe {
-				mag.lo = mag.lo*10 + digit
-			} else {
-				m, ov := u128Mul64(mag, 10)
-				m, carry := u128Add(m, u128{lo: digit})
-				if ov || carry != 0 {
-					overflow = true
-				} else {
-					mag = m
-				}
-			}
-		}
+	mag, overflow, valid := parseDecimalCoefficient(intPart, fracPart)
+	if !valid {
+		return Decimal{}, fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
 	}
 
 	// Apply exponent offset to precision
@@ -451,6 +443,49 @@ func NewFromString(str string) (d Decimal, err error) {
 	}
 
 	return makeFromOwnedBigInt(combined, precision), nil
+}
+
+// parseDecimalCoefficient validates both parts even if the coefficient exceeds uint128.
+func parseDecimalCoefficient(intPart, fracPart string) (mag u128, overflow, valid bool) {
+	const chunkDigits = 19 // A block of 19 decimal digits always fits in uint64.
+	if len(intPart)+len(fracPart) <= chunkDigits {
+		integer, ok := parseDecimalDigits(intPart, 0)
+		if !ok {
+			return u128{}, false, false
+		}
+		coefficient, ok := parseDecimalDigits(fracPart, integer)
+		return u128{lo: coefficient}, false, ok
+	}
+
+	for _, part := range [2]string{intPart, fracPart} {
+		for len(part) > 0 {
+			n := min(len(part), chunkDigits)
+			chunk, ok := parseDecimalDigits(part[:n], 0)
+			if !ok {
+				return u128{}, false, false
+			}
+			if !overflow {
+				scaled, mulOverflow := u128Mul64(mag, pow10u128[n].lo)
+				var carry uint64
+				mag, carry = u128Add(scaled, u128{lo: chunk})
+				overflow = mulOverflow || carry != 0
+			}
+			part = part[n:]
+		}
+	}
+	return mag, overflow, true
+}
+
+// parseDecimalDigits appends ASCII digits to a coefficient that will fit in uint64.
+func parseDecimalDigits(digits string, coefficient uint64) (uint64, bool) {
+	for i := 0; i < len(digits); i++ {
+		digit := digits[i] - '0'
+		if digit > 9 {
+			return 0, false
+		}
+		coefficient = coefficient*10 + uint64(digit)
+	}
+	return coefficient, true
 }
 
 // MustFromString returns a Decimal parsed from str and panics if parsing fails.
@@ -586,18 +621,39 @@ func addSub(d, d2 Decimal, sub bool) Decimal {
 		}
 	}
 
-	// Slow path: big.Int arithmetic with normalization back to inline if it fits.
-	d1, d2, maxPrec := rescalePair(d, d2)
+	return addSubBig(d, d2, sub)
+}
+
+func addSubBig(d, d2 Decimal, sub bool) Decimal {
+	p1, p2 := d.Precision(), d2.Precision()
 	var s1, s2 big.Int
-	b1 := d1.borrowBigInt(&s1)
-	b2 := d2.borrowBigInt(&s2)
+	var b1, b2 *big.Int
+	if coefficient, ok := d.inlineCoefficientInt64(); ok {
+		b1 = big.NewInt(coefficient)
+	} else {
+		b1 = d.borrowBigInt(&s1)
+	}
+	if coefficient, ok := d2.inlineCoefficientInt64(); ok {
+		b2 = big.NewInt(coefficient)
+	} else {
+		b2 = d2.borrowBigInt(&s2)
+	}
+
+	// Align directly into the owned result so the arithmetic can reuse its buffer.
 	res := new(big.Int)
+	if p1 < p2 {
+		res.Mul(b1, safeGetPrecisionMultiplier(p2-p1))
+		b1 = res
+	} else if p2 < p1 {
+		res.Mul(b2, safeGetPrecisionMultiplier(p1-p2))
+		b2 = res
+	}
 	if sub {
 		res.Sub(b1, b2)
 	} else {
 		res.Add(b1, b2)
 	}
-	return makeFromOwnedBigInt(res, maxPrec)
+	return makeFromOwnedBigInt(res, max(p1, p2))
 }
 
 func addSubRaw(d Decimal, i int64, sub bool) Decimal {
@@ -684,8 +740,7 @@ func (d Decimal) Mul(d2 Decimal, roundingMode RoundingMode) Decimal {
 		}
 	}
 
-	var s1, s2 big.Int
-	product := new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
+	product := multiplyCoefficients(d, d2)
 	if discard > 0 && product.Sign() != 0 {
 		var remainder big.Int
 		divisor := safeGetPrecisionMultiplier(discard)
@@ -746,8 +801,7 @@ func (d Decimal) MulWithPrec(d2 Decimal, prec int, roundingMode RoundingMode) De
 		}
 	}
 
-	var s1, s2 big.Int
-	product := new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
+	product := multiplyCoefficients(d, d2)
 	if scale < uint(prec) {
 		product.Mul(product, safeGetPrecisionMultiplier(int(uint(prec)-scale)))
 	} else if scale > uint(prec) {
@@ -793,8 +847,22 @@ func (d Decimal) MulExact(d2 Decimal) Decimal {
 			return makeInline(prod.lo, prod.hi, neg, targetPrec)
 		}
 	}
-	var s1, s2 big.Int
-	return makeFromOwnedBigInt(new(big.Int).Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2)), targetPrec)
+	// Both operands are nonzero, and either a coefficient or the product exceeds uint128.
+	return Decimal{big: multiplyCoefficients(d, d2), meta: uint64(targetPrec)}
+}
+
+func multiplyCoefficients(d, d2 Decimal) *big.Int {
+	product := new(big.Int)
+	switch {
+	case d.big != nil:
+		d2.mulCoefficient(product, d.big)
+	case d2.big != nil:
+		d.mulCoefficient(product, d2.big)
+	default:
+		var s1, s2 big.Int
+		product.Mul(d.borrowBigInt(&s1), d2.borrowBigInt(&s2))
+	}
+	return product
 }
 
 // QuoWithPrec returns d / d2 rounded to prec decimal places using roundingMode.
