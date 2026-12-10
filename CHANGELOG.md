@@ -7,10 +7,22 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-10
+
 ### Changed
 
 - Decimal numeric validators treat an uninitialized `Decimal{}` as zero at
   scale 0, including when checking inclusive ranges.
+- Accelerated decimal text parsing and reduced allocations for common
+  operations with large coefficients.
+- Expanded correctness coverage across coefficient representations and codecs.
+  CI now enforces separate 97.0% BSON-enabled coverage floors for the full
+  and unit suites, runs fuzz tests on amd64, and runs unit tests on 386.
+
+### Added
+
+- Added reproducible cross-library [benchmarks](docs/comparison-benchmarks.md)
+  for money, inline 128-bit values, large coefficients, and repeating division.
 
 ### Fixed
 
@@ -376,7 +388,8 @@ The [release notes](docs/releases/v0.8.0.md#languages) cover all 12 guide langua
 - JSON/YAML/Text/Binary/SQL serialization support.
 - Extensive unit tests, examples, and benchmarks.
 
-[Unreleased]: https://github.com/exc-works/decimal/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/exc-works/decimal/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/exc-works/decimal/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/exc-works/decimal/releases/tag/v0.9.0
 [0.8.1]: https://github.com/exc-works/decimal/releases/tag/v0.8.1
 [0.8.0]: https://github.com/exc-works/decimal/releases/tag/v0.8.0
