@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/big"
 	"strings"
@@ -79,52 +80,73 @@ func BenchmarkDecimal_Mul(b *testing.B) {
 	}
 }
 
-func BenchmarkDecimal_String(b *testing.B) {
-	tests := []struct {
-		input Decimal
-		name  string
-	}{
-		{name: "int", input: MustFromString("123456789")},
-		{name: "same-prec", input: MustFromString("12345.6789")},
-		{name: "leading-zero-fraction", input: MustFromString("0.00000000123456789")},
-		{name: "negative", input: MustFromString("-123456789.123456789")},
-		{name: "trailing-zeros", input: MustFromString("123.450000000000")},
-	}
+var formatCases = []struct {
+	name  string
+	input string
+}{
+	{"int", "123456789"},
+	{"short", "1.23"},
+	{"tiny", "0.00001"},
+	{"same-prec", "12345.6789"},
+	{"price", "68425.12500000"},
+	{"leading-zero-fraction", "0.00000000123456789"},
+	{"negative", "-123456789.123456789"},
+	{"trailing-zeros", "123.450000000000"},
+	{"inline128", "12345678901234567.1234567890123456"},
+	{"max128", "340282366920938463463374607431768211455"},
+	{"big", "1234567890123456789012345678901234567890.123456789012345678901234"},
+	{"big-trailing", "-1234567890123456789012345678901234567890.123400000000000000000000"},
+}
 
-	for _, tt := range tests {
+func BenchmarkDecimal_String(b *testing.B) {
+	for _, tt := range formatCases {
+		d := MustFromString(tt.input)
 		b.Run(tt.name, func(b *testing.B) {
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				benchStringResult = tt.input.String()
+			b.ReportAllocs()
+			for b.Loop() {
+				benchStringResult = d.String()
 			}
 		})
 	}
 }
 
 func BenchmarkDecimal_MarshalJSON(b *testing.B) {
-	tests := []struct {
-		input Decimal
-		name  string
-	}{
-		{name: "int", input: MustFromString("123456789")},
-		{name: "same-prec", input: MustFromString("12345.6789")},
-		{name: "leading-zero-fraction", input: MustFromString("0.00000000123456789")},
-		{name: "negative", input: MustFromString("-123456789.123456789")},
-		{name: "trailing-zeros", input: MustFromString("123.450000000000")},
-	}
-
-	for _, tt := range tests {
+	for _, tt := range formatCases {
+		d := MustFromString(tt.input)
 		b.Run(tt.name, func(b *testing.B) {
 			b.ReportAllocs()
-			b.ResetTimer()
-			for i := 0; i < b.N; i++ {
-				bz, err := tt.input.MarshalJSON()
-				if err != nil {
-					b.Fatalf("MarshalJSON returned error: %v", err)
-				}
-				benchBytesResult = bz
+			for b.Loop() {
+				benchBytesResult, _ = d.MarshalJSON()
 			}
 		})
+	}
+}
+
+func BenchmarkDecimal_AppendText(b *testing.B) {
+	for _, tt := range formatCases {
+		d := MustFromString(tt.input)
+		b.Run(tt.name, func(b *testing.B) {
+			buf := make([]byte, 0, 96)
+			b.ReportAllocs()
+			for b.Loop() {
+				benchBytesResult, _ = d.AppendText(buf[:0])
+			}
+		})
+	}
+}
+
+func BenchmarkDecimal_JSONPrices(b *testing.B) {
+	prices := make([]Decimal, 128)
+	for i := range prices {
+		prices[i] = NewWithPrec(6842512500000+int64(i)*12345, 8)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		out, err := json.Marshal(prices)
+		if err != nil {
+			b.Fatal(err)
+		}
+		benchBytesResult = out
 	}
 }
 
@@ -133,7 +155,18 @@ func BenchmarkDecimal_NewFromString(b *testing.B) {
 		input string
 		name  string
 	}{
+		{name: "zero", input: "0"},
+		{name: "short", input: "1.23"},
+		{name: "tiny", input: "0.00001"},
+		{name: "price", input: "68425.12500000"},
 		{name: "int", input: "123456789"},
+		{name: "digits19", input: "9999999999999999999"},
+		{name: "digits20", input: "18446744073709551615"},
+		{name: "inline128", input: "12345678901234567.1234567890123456"},
+		{name: "max128", input: "340282366920938463463374607431768211455"},
+		{name: "over128", input: "340282366920938463463374607431768211456"},
+		{name: "big", input: strings.Repeat("12345678", 32)},
+		{name: "large-exponent", input: "1e50"},
 		{name: "same-prec", input: "12345.6789"},
 		{name: "leading-zero-fraction", input: "0.00000000123456789"},
 		{name: "negative", input: "-123456789.123456789"},
@@ -143,6 +176,7 @@ func BenchmarkDecimal_NewFromString(b *testing.B) {
 
 	for _, tt := range tests {
 		b.Run(tt.name, func(b *testing.B) {
+			b.ReportAllocs()
 			b.ResetTimer()
 			for i := 0; i < b.N; i++ {
 				d, err := NewFromString(tt.input)
@@ -152,6 +186,30 @@ func BenchmarkDecimal_NewFromString(b *testing.B) {
 				benchDecimalResult = d
 			}
 		})
+	}
+}
+
+func BenchmarkDecimal_ParseMixed(b *testing.B) {
+	var inputs [4096]string
+	for i := range inputs {
+		switch i % 3 {
+		case 0:
+			inputs[i] = fmt.Sprintf("0.%05d", i)
+		case 1:
+			inputs[i] = fmt.Sprintf("-%d.%02d", i, i%100)
+		case 2:
+			inputs[i] = fmt.Sprintf("%d.%08d", i, i*7919)
+		}
+	}
+	b.ReportAllocs()
+	i := 0
+	for b.Loop() {
+		d, err := NewFromString(inputs[i])
+		if err != nil {
+			b.Fatal(err)
+		}
+		benchDecimalResult = d
+		i = (i + 1) % len(inputs)
 	}
 }
 

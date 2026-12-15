@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
+	"strconv"
 )
 
 // decimalFromFloat64 is the non-panicking counterpart of NewFromFloat64.
@@ -35,14 +37,37 @@ const (
 
 // StringWithTrailingZeros returns the string with trailing zeros in the decimal representation.
 func (d Decimal) StringWithTrailingZeros() string {
-	var buf [48]byte
-	return string(d.appendString(buf[:0], false))
+	// Common zero scales can share an immutable string.
+	if d.IsZero() {
+		const zeros = "0." + decimalZeros
+		prec := d.Precision()
+		if prec == 0 {
+			return "0"
+		}
+		if prec <= len(decimalZeros) {
+			return zeros[:prec+2]
+		}
+	}
+	return d.formatDecimal(false)
 }
 
 // String removes trailing zeros from the decimal representation.
 func (d Decimal) String() string {
-	var buf [48]byte
-	return string(d.appendString(buf[:0], true))
+	if d.IsZero() {
+		return "0"
+	}
+	return d.formatDecimal(true)
+}
+
+func (d Decimal) formatDecimal(strip bool) string {
+	var buf [smallTextSize]byte
+	if d.fitsSmallText() {
+		if d.meta == 0 { // Non-negative integer without a scale.
+			return strconv.FormatUint(d.lo, 10)
+		}
+		return string(d.formatSmall(&buf, strip))
+	}
+	return string(d.appendWide(buf[:0], strip, false))
 }
 
 // AppendText implements encoding.TextAppender. It appends the canonical
@@ -61,95 +86,174 @@ func (d Decimal) AppendTextWithTrailingZeros(b []byte) ([]byte, error) {
 	return d.appendString(b, false), nil
 }
 
-// appendString writes the sign, integer digits and any fractional digits to dst.
-func (d Decimal) appendString(dst []byte, stripTrailingZeros bool) []byte {
-	// Fast path for zero preserves explicit scale only when requested.
-	if d.IsZero() {
-		prec := d.Precision()
-		if !stripTrailingZeros && prec > 0 {
-			dst = append(dst, '0', '.')
-			for i := 0; i < prec; i++ {
-				dst = append(dst, '0')
-			}
-			return dst
+const (
+	smallTextSize = 48
+	decimalZeros  = "0000000000000000000000000000000000000000000000000000000000000000"
+)
+
+// The largest uint64 needs 20 digits. For a pure fraction, also reserve
+// space for the sign and the leading "0.".
+func (d Decimal) fitsSmallText() bool {
+	return d.big == nil && d.hi == 0 && d.Precision() <= smallTextSize-3
+}
+
+// formatSmall writes the result backwards, reserving room for the sign and "0.".
+func (d Decimal) formatSmall(buf *[smallTextSize]byte, strip bool) []byte {
+	v := d.lo
+	prec := d.Precision()
+	start, end := len(buf), len(buf)
+	if prec > 0 {
+		// The fractional part has a known width. Stop dividing once the
+		// coefficient runs out and fill the remaining leading zeros at once.
+		for prec >= 4 && v != 0 {
+			start -= 4
+			putFourDigits(buf[start:], uint32(v%10_000))
+			v /= 10_000
+			prec -= 4
 		}
+		if prec >= 2 && v != 0 {
+			pair := v % 100 * 2
+			start -= 2
+			buf[start], buf[start+1] = smallsDigits[pair], smallsDigits[pair+1]
+			v /= 100
+			prec -= 2
+		}
+		if prec == 1 {
+			start--
+			buf[start] = '0' + byte(v%10)
+			v /= 10
+		} else if prec > 1 {
+			copy(buf[start-prec:start], decimalZeros)
+			start -= prec
+		}
+		// Trim only the fractional suffix, before adding the point.
+		if strip {
+			for end > start && buf[end-1] == '0' {
+				end--
+			}
+		}
+		if start < end {
+			start--
+			buf[start] = '.'
+		}
+	}
+	// The leading group of integer digits has no padding.
+	for v >= 10_000 {
+		start -= 4
+		putFourDigits(buf[start:], uint32(v%10_000))
+		v /= 10_000
+	}
+	if v >= 100 {
+		start -= 2
+		pair := v % 100 * 2
+		buf[start], buf[start+1] = smallsDigits[pair], smallsDigits[pair+1]
+		v /= 100
+	}
+	if v >= 10 {
+		start -= 2
+		buf[start], buf[start+1] = smallsDigits[2*v], smallsDigits[2*v+1]
+	} else {
+		start--
+		buf[start] = byte('0' + v)
+	}
+	// For zero, the flag marks initialization.
+	if d.lo != 0 && d.meta&flagBit != 0 {
+		start--
+		buf[start] = '-'
+	}
+	return buf[start:end]
+}
+
+func (d Decimal) appendString(dst []byte, strip bool) []byte {
+	if d.IsZero() && strip {
 		return append(dst, '0')
 	}
+	if d.fitsSmallText() {
+		if d.meta == 0 {
+			return strconv.AppendUint(dst, d.lo, 10)
+		}
+		var buf [smallTextSize]byte
+		return append(dst, d.formatSmall(&buf, strip)...)
+	}
+	return d.appendWide(dst, strip, false)
+}
 
-	// Fast path for inline 128-bit values: format on the stack without big.Int.
-	if d.big == nil {
-		neg := d.meta&flagBit != 0
-		prec := d.Precision()
-		var digitsBuf [40]byte
-		digits := appendU128Decimal(digitsBuf[:0], u128{lo: d.lo, hi: d.hi})
-		if stripTrailingZeros && prec > 0 {
-			trim := 0
-			for trim < prec && digits[len(digits)-1-trim] == '0' {
-				trim++
+// appendWide handles uint128, big integers and scales beyond the stack buffer.
+// Trim the formatted digits instead of dividing a big.Int to count zeros.
+func (d Decimal) appendWide(dst []byte, strip, quote bool) []byte {
+	prec := d.Precision()
+	var buf [96]byte
+	var digits []byte
+	neg := d.isNeg()
+	if prec == 0 && !quote {
+		if d.big != nil {
+			return d.big.Append(dst, 10)
+		}
+		// A signed uint128 needs at most 40 bytes. When the buffer is
+		// smaller, measure the actual length first to avoid repeated growth.
+		if cap(dst)-len(dst) >= 40 {
+			if neg {
+				dst = append(dst, '-')
 			}
-			if trim > 0 {
-				digits = digits[:len(digits)-trim]
-				prec -= trim
-			}
+			return appendU128Decimal(dst, u128{lo: d.lo, hi: d.hi})
+		}
+	}
+	if d.big != nil {
+		digits = d.big.Append(buf[:0], 10)
+		if neg {
+			digits = digits[1:]
+		}
+	} else {
+		digits = appendU128Decimal(buf[:0], u128{lo: d.lo, hi: d.hi})
+	}
+	if strip {
+		for prec > 0 && len(digits) > 1 && digits[len(digits)-1] == '0' {
+			prec--
+			digits = digits[:len(digits)-1]
+		}
+	}
+	// With room for the sign, decimal point, leading zero and quotes,
+	// no capacity calculation or allocation is needed.
+	const maxExtra = 5
+	if cap(dst)-len(dst)-maxExtra < max(len(digits), prec) {
+		size := len(digits)
+		if prec > 0 {
+			// Include the point and at least one integer digit.
+			size = max(len(digits)-1, prec) + 2
 		}
 		if neg {
-			dst = append(dst, '-')
+			size++
 		}
-		if prec == 0 {
-			return append(dst, digits...)
+		if quote {
+			size += 2
 		}
-		inputSize := len(digits)
-		if inputSize <= prec {
-			dst = append(dst, '0', '.')
-			for i := 0; i < prec-inputSize; i++ {
-				dst = append(dst, '0')
-			}
-			return append(dst, digits...)
-		}
-		decPointPlace := inputSize - prec
-		dst = append(dst, digits[:decPointPlace]...)
-		dst = append(dst, '.')
-		return append(dst, digits[decPointPlace:]...)
+		dst = slices.Grow(dst, size)
 	}
-
-	if stripTrailingZeros {
-		d = d.StripTrailingZeros()
-		if d.big == nil {
-			return d.appendString(dst, false)
-		}
+	if quote {
+		dst = append(dst, '"')
 	}
-	prec := d.Precision()
-	if prec == 0 {
-		return d.big.Append(dst, 10)
-	}
-
-	// Format the signed coefficient once. Wide values can outgrow the scratch slice.
-	var intBuf [64]byte
-	intStr := d.big.Append(intBuf[:0], 10)
-	isNeg := false
-	if len(intStr) > 0 && intStr[0] == '-' {
-		isNeg = true
-		intStr = intStr[1:]
-	}
-	inputSize := len(intStr)
-
-	if isNeg {
+	if neg {
 		dst = append(dst, '-')
 	}
-
-	if inputSize <= prec {
-		// pure fraction: "0." + leading zeros + magnitude
+	point := len(digits) - prec
+	switch {
+	case prec == 0:
+		dst = append(dst, digits...)
+	case point <= 0:
 		dst = append(dst, '0', '.')
-		for i := 0; i < prec-inputSize; i++ {
-			dst = append(dst, '0')
+		for padding := -point; padding > 0; {
+			n := min(padding, len(decimalZeros))
+			dst = append(dst, decimalZeros[:n]...)
+			padding -= n
 		}
-		dst = append(dst, intStr...)
-	} else {
-		// has integer part: split at decPointPlace
-		decPointPlace := inputSize - prec
-		dst = append(dst, intStr[:decPointPlace]...)
+		dst = append(dst, digits...)
+	default:
+		dst = append(dst, digits[:point]...)
 		dst = append(dst, '.')
-		dst = append(dst, intStr[decPointPlace:]...)
+		dst = append(dst, digits[point:]...)
+	}
+	if quote {
+		dst = append(dst, '"')
 	}
 	return dst
 }
@@ -160,14 +264,20 @@ func (d Decimal) MarshalJSON() ([]byte, error) {
 	if d.IsNil() {
 		return []byte(`null`), nil
 	}
-	// 64 covers max ~62 digits + opening/closing quote; short enough to
-	// keep the allocator's small-bucket fast path, large enough to avoid
-	// grow on any realistic financial decimal.
-	dst := make([]byte, 0, 64)
-	dst = append(dst, '"')
-	dst = d.appendString(dst, true)
-	dst = append(dst, '"')
-	return dst, nil
+	if d.IsZero() {
+		return []byte(`"0"`), nil
+	}
+	if d.fitsSmallText() {
+		var buf [smallTextSize]byte
+		text := d.formatSmall(&buf, true)
+		// Allocate just the quoted value, including both delimiters.
+		out := make([]byte, len(text)+2)
+		out[0] = '"'
+		copy(out[1:], text)
+		out[len(out)-1] = '"'
+		return out, nil
+	}
+	return d.appendWide(nil, true, true), nil
 }
 
 // UnmarshalJSON implements json.Unmarshaler.

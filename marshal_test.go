@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"math/big"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -110,6 +112,48 @@ func TestDecimalAppendText(t *testing.T) {
 			AppendText(b []byte) ([]byte, error)
 		} = Decimal{}
 	})
+}
+
+func TestDecimalTextBoundaries(t *testing.T) {
+	// Cross the two- and four-digit groups, the stack buffer limit, the
+	// zero padding block and both coefficient representation boundaries.
+	for _, raw := range []string{
+		"0", "1", "-9", "10", "-99", "100", "999", "-1000", "9999", "10000",
+		"-100010000", "18446744073709551615", "-18446744073709551616",
+		"340282366920938463463374607431768211455",
+		"-340282366920938463463374607431768211456",
+		"-1230045" + strings.Repeat("0", 100),
+	} {
+		coefficient, ok := new(big.Int).SetString(raw, 10)
+		if !ok {
+			t.Fatal(raw)
+		}
+		for _, scale := range []int{0, 1, 2, 3, 4, 5, 8, 18, 19, 20, 39, 44, 45, 46, 64, 65, 129} {
+			d := NewFromBigIntWithPrec(coefficient, scale)
+			ref := refFromBigInt(coefficient, scale)
+			short, fixed := ref.String(), ref.StringWithTrailingZeros()
+			if d.String() != short || d.StringWithTrailingZeros() != fixed {
+				t.Fatalf("coefficient %s scale %d: got %q and %q, want %q and %q",
+					raw, scale, d.String(), d.StringWithTrailingZeros(), short, fixed)
+			}
+			for _, tc := range []struct {
+				appendText func([]byte) ([]byte, error)
+				want       string
+			}{{d.AppendText, short}, {d.AppendTextWithTrailingZeros, fixed}} {
+				const prefix = "amount="
+				buf := make([]byte, len(prefix), len(prefix)+len(tc.want))
+				copy(buf, prefix)
+				out, err := tc.appendText(buf)
+				if err != nil || string(out) != prefix+tc.want || &out[0] != &buf[0] {
+					t.Fatalf("coefficient %s scale %d: append returned %q, %v or replaced the buffer", raw, scale, out, err)
+				}
+			}
+			got, err := d.MarshalJSON()
+			if err != nil || string(got) != strconv.Quote(short) {
+				t.Fatalf("coefficient %s scale %d: JSON = %s, %v", raw, scale, got, err)
+			}
+		}
+	}
 }
 
 func TestStringFormatting(t *testing.T) {

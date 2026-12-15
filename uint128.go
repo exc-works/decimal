@@ -295,18 +295,28 @@ func u256Cmp(a, b u256) int {
 	return 0
 }
 
+// putFourDigits writes four digits with leading zeros. v must be below 10,000.
+func putFourDigits(b []byte, v uint32) {
+	hi, lo := v/100*2, v%100*2
+	_ = b[3]
+	b[0], b[1], b[2], b[3] = smallsDigits[hi], smallsDigits[hi+1], smallsDigits[lo], smallsDigits[lo+1]
+}
+
 // appendUint19Padded appends v (0 <= v < 10^19) as exactly 19 zero-padded ASCII digits.
 func appendUint19Padded(dst []byte, v uint64) []byte {
-	var buf [19]byte
-	for i := 18; i >= 1; i -= 2 {
-		q := v / 100
-		r := (v - q*100) * 2
-		v = q
-		buf[i] = smallsDigits[r+1]
-		buf[i-1] = smallsDigits[r]
-	}
-	buf[0] = byte('0' + v)
-	return append(dst, buf[:]...)
+	start := len(dst)
+	dst = append(dst, make([]byte, 19)...)
+	buf := dst[start:]
+	// Split into 3 + 8 + 8 digits so the groups can be formatted independently.
+	lo, hi := uint32(v%100_000_000), v/100_000_000
+	mid, top := uint32(hi%100_000_000), uint32(hi/100_000_000)
+	putFourDigits(buf[15:], lo%10_000)
+	putFourDigits(buf[11:], lo/10_000)
+	putFourDigits(buf[7:], mid%10_000)
+	putFourDigits(buf[3:], mid/10_000)
+	p := top % 100 * 2
+	buf[0], buf[1], buf[2] = byte('0'+top/100), smallsDigits[p], smallsDigits[p+1]
+	return dst
 }
 
 // appendU128Decimal appends the base-10 ASCII representation of u to dst.

@@ -86,6 +86,60 @@ func TestNewFromString(t *testing.T) {
 	}
 }
 
+func TestParseEightDigits(t *testing.T) {
+	// Include non-ASCII bytes and every possible position of a carry or borrow.
+	for i := range 8 {
+		block := []byte("09090909")
+		for b := range 256 {
+			block[i] = byte(b)
+			s := string(block)
+			got, ok := parseEightDigits(s)
+			want, err := strconv.ParseUint(s, 10, 64)
+			if ok != (err == nil) || ok && got != want {
+				t.Fatalf("parseEightDigits(%q) = (%d, %v), want (%d, %v)", s, got, ok, want, err == nil)
+			}
+		}
+	}
+}
+
+func TestParseChunkBoundaries(t *testing.T) {
+	// Put both the point and exponent at offsets around the 8-byte and
+	// 19-digit boundaries, including coefficients that exceed uint128.
+	lengths := []int{1, 7, 8, 9, 15, 16, 17, 18, 19, 20, 37, 38, 39, 40}
+	digits := strings.Repeat("9876543210", 4)
+	for _, left := range lengths {
+		for _, right := range lengths {
+			input := "-" + digits[:left] + "." + digits[:right] + "E-3"
+			assertReferenceState(t, input, mustDecimal(t, input), mustReferenceDecimal(t, input))
+		}
+	}
+	for _, input := range []string{
+		"1.23", "0.00001", "0.00000000", "-0.00000000000000000000",
+		"1e50", "-12345678901234567890.12345678E+40",
+		"340282366920938463463374607431768211455",
+		"340282366920938463463374607431768211456",
+		strings.Repeat("0", 80) + "1.2300",
+	} {
+		assertReferenceState(t, input, mustDecimal(t, input), mustReferenceDecimal(t, input))
+	}
+}
+
+func TestParseMalformedChunks(t *testing.T) {
+	for _, tc := range []struct{ input, reason string }{
+		{"12345678.12345678.0", "invalid decimal string"},
+		{"12345678.e2", "invalid decimal string"},
+		{"1234567\xff12345678", "mantissa is not numeric"},
+		{strings.Repeat("9", 60) + ".12345678x", "mantissa is not numeric"},
+		{"1.2.3e--2", "exponent is not numeric"},
+		{"xE", "missing exponent"},
+	} {
+		got, err := NewFromString(tc.input)
+		if !got.IsNil() || !errors.Is(err, ErrInvalidFormat) || !strings.Contains(err.Error(), tc.reason) {
+			t.Fatalf("NewFromString(%q) = (%v, %v), want uninitialized value and %q", tc.input, got, err, tc.reason)
+		}
+	}
+}
+
 func TestNewFromFloat64(t *testing.T) {
 	tests := []struct {
 		name  string
