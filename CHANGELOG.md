@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.10.1] - 2026-12-15
+
 ### Changed
 
 - Faster `NewFromString` parsing for short decimals and long digit sequences.
@@ -397,7 +399,8 @@ The [release notes](docs/releases/v0.8.0.md#languages) cover all 12 guide langua
 - JSON/YAML/Text/Binary/SQL serialization support.
 - Extensive unit tests, examples, and benchmarks.
 
-[Unreleased]: https://github.com/exc-works/decimal/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/exc-works/decimal/compare/v0.10.1...HEAD
+[0.10.1]: https://github.com/exc-works/decimal/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/exc-works/decimal/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/exc-works/decimal/releases/tag/v0.9.0
 [0.8.1]: https://github.com/exc-works/decimal/releases/tag/v0.8.1
