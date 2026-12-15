@@ -7,6 +7,15 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Changed
+
+- Faster `NewFromString` parsing for short decimals and long digit sequences.
+  Large positive exponents can reuse the parsed coefficient when promoting
+  it to a big integer.
+- Faster decimal text formatting for common amounts and prices. JSON strings
+  for small values use less memory, and formatting large fractional values
+  no longer requires division to remove trailing zeros.
+
 ## [0.10.0] - 2026-12-10
 
 ### Changed

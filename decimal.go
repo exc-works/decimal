@@ -1,6 +1,7 @@
 package decimal
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	stdmath "math"
@@ -11,7 +12,8 @@ import (
 )
 
 const (
-	cacheMaxPrecision = 128
+	cacheMaxPrecision  = 128
+	decimalChunkDigits = 19 // Any 19 decimal digits fit in uint64.
 
 	// Maximum number of integer-root refinements. Transcendental series
 	// budgets are derived from their working precision.
@@ -325,78 +327,53 @@ func NewFromUint64(value uint64, precision int) Decimal {
 // fractional digits and the exponent must satisfy |precision| <= 1<<17;
 // inputs that would otherwise materialize a 10^|precision| big.Int are
 // rejected as malformed to bound parsing cost on untrusted input.
-func NewFromString(str string) (d Decimal, err error) {
+func NewFromString(str string) (Decimal, error) {
 	str = strings.TrimSpace(str)
 	if len(str) == 0 {
 		return Decimal{}, fmt.Errorf("decimal string cannot be empty: %w", ErrInvalidFormat)
 	}
 
-	// Find the ASCII exponent marker without a general character-set search.
-	var expOffset int64 = 0
-	eIndex := -1
-	for i := 0; i < len(str); i++ {
-		if c := str[i]; c == 'e' || c == 'E' {
-			eIndex = i
-			break
-		}
-	}
-	if eIndex != -1 {
-		// Parse the exponent
-		expStr := str[eIndex+1:]
-		if len(expStr) == 0 {
-			return Decimal{}, fmt.Errorf("can't convert %s to decimal: missing exponent: %w", str, ErrInvalidFormat)
-		}
-
-		// ParseInt accepts at most one leading sign. Stripping a sign first
-		// would allow malformed exponents such as "--2" or "+-2".
-		expInt, err := strconv.ParseInt(expStr, 10, 32)
-		if err != nil {
-			if e, ok := errors.AsType[*strconv.NumError](err); ok && errors.Is(e.Err, strconv.ErrRange) {
-				return Decimal{}, fmt.Errorf("can't convert %s to decimal: exponent too large: %w", str, ErrInvalidFormat)
-			}
-			return Decimal{}, fmt.Errorf("can't convert %s to decimal: exponent is not numeric: %w", str, ErrInvalidFormat)
-		}
-
-		expOffset = expInt
-		str = str[:eIndex]
-	}
-
-	// Consume at most one mantissa sign; the remaining characters must be
-	// digits, with an optional decimal point checked below.
-	neg := false
-	if len(str) > 0 && (str[0] == '-' || str[0] == '+') {
-		neg = str[0] == '-'
+	original := str
+	neg := str[0] == '-'
+	if neg || str[0] == '+' {
 		str = str[1:]
 	}
 
-	if len(str) == 0 {
-		return Decimal{}, fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
+	// Up to 19 decimal digits always fit in uint64. Read the integer
+	// and fraction directly into the same word while they fit.
+	n, i := parseDecimalDigits(str[:min(len(str), decimalChunkDigits)], 0)
+	if i == 0 {
+		return Decimal{}, invalidMantissa(original, str)
 	}
-
-	// Parse the mantissa (number part without exponent) without allocating.
-	var intPart, fracPart string
-	var precision int
-	dotIndex := strings.IndexByte(str, '.')
-	if dotIndex >= 0 {
-		intPart = str[:dotIndex]
-		fracPart = str[dotIndex+1:]
-		precision = len(fracPart)
-		// Maintain backward compatibility: reject formats like "1.", ".1", and multiple dots.
-		if len(intPart) == 0 || precision == 0 || strings.IndexByte(fracPart, '.') >= 0 {
-			return Decimal{}, fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
+	mag := u128{lo: n}
+	overflow := false
+	if i == decimalChunkDigits && i < len(str) && str[i]-'0' <= 9 {
+		mag, i, overflow = appendDecimalChunks(str, mag, i, false)
+	}
+	precision := 0
+	if i < len(str) && str[i] == '.' {
+		frac := str[i+1:]
+		if len(frac) <= decimalChunkDigits-i {
+			mag.lo, precision = parseDecimalDigits(frac, mag.lo)
+		} else {
+			mag, precision, overflow = appendDecimalChunks(frac, mag, 0, overflow)
 		}
-	} else {
-		intPart = str
+		if precision == 0 {
+			return Decimal{}, invalidMantissa(original, str)
+		}
+		i += precision + 1
 	}
-
-	mag, overflow, valid := parseDecimalCoefficient(intPart, fracPart)
-	if !valid {
-		return Decimal{}, fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
+	if i < len(str) {
+		if str[i] != 'e' && str[i] != 'E' {
+			return Decimal{}, invalidMantissa(original, str)
+		}
+		exp, err := parseExponent(original, str[i+1:])
+		if err != nil {
+			return Decimal{}, err
+		}
+		precision -= int(exp)
+		str = str[:i]
 	}
-
-	// Apply exponent offset to precision
-	precision -= int(expOffset)
-
 	if precision > maxParsedPrecision || precision < -maxParsedPrecision {
 		return Decimal{}, fmt.Errorf("can't convert %s to decimal: precision %d out of range: %w", str, precision, ErrInvalidFormat)
 	}
@@ -417,14 +394,21 @@ func NewFromString(str string) (d Decimal, err error) {
 		}
 	}
 
-	// Slow path: magnitude exceeds 128 bits.
-	combinedStr := intPart
-	if len(fracPart) > 0 {
-		combinedStr = intPart + fracPart
-	}
-	combined, ok := new(big.Int).SetString(combinedStr, 10)
-	if !ok {
-		return Decimal{}, fmt.Errorf("failed to set decimal string %s: %w", combinedStr, ErrInvalidFormat)
+	// Only reparse the digits when the mantissa itself overflowed.
+	// A large exponent alone can promote the existing coefficient.
+	var combined *big.Int
+	if overflow {
+		digits := str
+		if left, right, found := strings.Cut(str, "."); found {
+			digits = left + right
+		}
+		var ok bool
+		combined, ok = new(big.Int).SetString(digits, 10)
+		if !ok {
+			return Decimal{}, fmt.Errorf("failed to set decimal string %s: %w", digits, ErrInvalidFormat)
+		}
+	} else {
+		combined = u128ToBigInt(mag.lo, mag.hi, false)
 	}
 
 	if precision < 0 {
@@ -437,55 +421,108 @@ func NewFromString(str string) (d Decimal, err error) {
 		combined.Neg(combined)
 	}
 
-	// If the result is zero, precision should be 0
-	if combined.Sign() == 0 {
-		return Zero, nil
-	}
-
 	return makeFromOwnedBigInt(combined, precision), nil
 }
 
-// parseDecimalCoefficient validates both parts even if the coefficient exceeds uint128.
-func parseDecimalCoefficient(intPart, fracPart string) (mag u128, overflow, valid bool) {
-	const chunkDigits = 19 // A block of 19 decimal digits always fits in uint64.
-	if len(intPart)+len(fracPart) <= chunkDigits {
-		integer, ok := parseDecimalDigits(intPart, 0)
-		if !ok {
-			return u128{}, false, false
+// invalidMantissa checks for exponent and decimal point errors first,
+// preserving the diagnostics without rescanning valid inputs.
+func invalidMantissa(original, str string) error {
+	dots := 0
+	for i := 0; i < len(str); i++ {
+		if str[i] == 'e' || str[i] == 'E' {
+			if _, err := parseExponent(original, str[i+1:]); err != nil {
+				return err
+			}
+			str = str[:i]
+			break
 		}
-		coefficient, ok := parseDecimalDigits(fracPart, integer)
-		return u128{lo: coefficient}, false, ok
-	}
-
-	for _, part := range [2]string{intPart, fracPart} {
-		for len(part) > 0 {
-			n := min(len(part), chunkDigits)
-			chunk, ok := parseDecimalDigits(part[:n], 0)
-			if !ok {
-				return u128{}, false, false
-			}
-			if !overflow {
-				scaled, mulOverflow := u128Mul64(mag, pow10u128[n].lo)
-				var carry uint64
-				mag, carry = u128Add(scaled, u128{lo: chunk})
-				overflow = mulOverflow || carry != 0
-			}
-			part = part[n:]
+		if str[i] == '.' {
+			dots++
 		}
 	}
-	return mag, overflow, true
+	if len(str) == 0 || dots > 1 || str[0] == '.' || str[len(str)-1] == '.' {
+		return fmt.Errorf("can't convert %s to decimal: invalid decimal string: %w", str, ErrInvalidFormat)
+	}
+	return fmt.Errorf("can't convert %s to decimal: mantissa is not numeric: %w", str, ErrInvalidFormat)
 }
 
-// parseDecimalDigits appends ASCII digits to a coefficient that will fit in uint64.
-func parseDecimalDigits(digits string, coefficient uint64) (uint64, bool) {
-	for i := 0; i < len(digits); i++ {
-		digit := digits[i] - '0'
-		if digit > 9 {
-			return 0, false
-		}
-		coefficient = coefficient*10 + uint64(digit)
+func parseExponent(str, expStr string) (int64, error) {
+	if len(expStr) == 0 {
+		return 0, fmt.Errorf("can't convert %s to decimal: missing exponent: %w", str, ErrInvalidFormat)
 	}
-	return coefficient, true
+
+	// ParseInt accepts at most one leading sign. Stripping a sign first
+	// would allow malformed exponents such as "--2" or "+-2".
+	expInt, err := strconv.ParseInt(expStr, 10, 32)
+	if err != nil {
+		if e, ok := errors.AsType[*strconv.NumError](err); ok && errors.Is(e.Err, strconv.ErrRange) {
+			return 0, fmt.Errorf("can't convert %s to decimal: exponent too large: %w", str, ErrInvalidFormat)
+		}
+		return 0, fmt.Errorf("can't convert %s to decimal: exponent is not numeric: %w", str, ErrInvalidFormat)
+	}
+
+	return expInt, nil
+}
+
+// appendDecimalChunks consumes digits even after the coefficient exceeds uint128.
+func appendDecimalChunks(s string, mag u128, i int, overflow bool) (u128, int, bool) {
+	for i < len(s) {
+		end := i + min(len(s)-i, decimalChunkDigits)
+		chunk, n := parseDecimalDigits(s[i:end], 0)
+		if !overflow {
+			scaled, mulOverflow := u128Mul64(mag, pow10u128[n].lo)
+			var carry uint64
+			mag, carry = u128Add(scaled, u128{lo: chunk})
+			overflow = mulOverflow || carry != 0
+		}
+		i += n
+		if i < end {
+			break
+		}
+	}
+	return mag, i, overflow
+}
+
+// parseEightDigits decodes the first eight bytes of s as ASCII digits.
+func parseEightDigits(s string) (uint64, bool) {
+	x := binary.LittleEndian.Uint64([]byte(s[:8]))
+	const zeros = 0x3030303030303030
+	// A byte below '0' sets its high bit on subtraction, while one above
+	// '9' sets a high bit on addition or subtraction. The first invalid
+	// byte cannot receive a carry or borrow from preceding valid digits.
+	if ((x+0x4646464646464646)|(x-zeros))&0x8080808080808080 != 0 {
+		return 0, false
+	}
+	// Combine adjacent digits into pairs, then groups of four and eight.
+	// Little endian puts the earlier digit in the low byte of each pair.
+	x -= zeros
+	x = (x*10 + x>>8) & 0x00ff00ff00ff00ff
+	x = (x*100 + x>>16) & 0x0000ffff0000ffff
+	return uint64(uint32(x*10000 + x>>32)), true
+}
+
+// parseDecimalDigits appends the leading ASCII digits of s to n and returns
+// the new coefficient and the number of digits consumed. The caller limits
+// the total to decimalChunkDigits.
+func parseDecimalDigits(s string, n uint64) (uint64, int) {
+	i := 0
+	for len(s)-i >= 8 {
+		chunk, ok := parseEightDigits(s[i:])
+		if !ok {
+			// Locate the decimal point, exponent or invalid byte below.
+			break
+		}
+		n = n*100_000_000 + chunk
+		i += 8
+	}
+	for ; i < len(s); i++ {
+		digit := s[i] - '0'
+		if digit > 9 {
+			break
+		}
+		n = n*10 + uint64(digit)
+	}
+	return n, i
 }
 
 // MustFromString returns a Decimal parsed from str and panics if parsing fails.
